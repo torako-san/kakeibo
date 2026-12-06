@@ -636,3 +636,27 @@ def test_budget_dialog_invalid_input_saves_nothing(seed, db_path, raw, reason):
     assert "娯楽" in at.error[0].value and reason in at.error[0].value
     assert stored_budgets(db_path) == ({"食費": 30000}, None)
     assert "budget_total" in [w.key for w in at.text_input]  # 開いたまま
+
+
+def test_budget_dialog_db_failure_rolls_back_everything(seed, db_path):
+    """保存の途中で DB エラーが起きても、何も反映されずエラーが表示される。"""
+    set_budgets(db_path, {1: 30000}, total=100000)
+    conn = db.connect(db_path)
+    conn.execute(  # 娯楽(id=7)の書き込みだけ失敗させる
+        "CREATE TRIGGER fail_fun BEFORE INSERT ON category_budgets "
+        "WHEN NEW.category_id = 7 BEGIN SELECT RAISE(ABORT, 'テスト用の失敗'); END"
+    )
+    conn.commit()
+    conn.close()
+
+    at = open_budget(run_app())
+    at.text_input(key="budget_total").set_value("50000")
+    at.text_input(key="budget_cat_1").set_value("")
+    at.text_input(key="budget_cat_3").set_value("600")
+    at.text_input(key="budget_cat_7").set_value("2000")
+    at.button(key=SUBMIT_BUDGET).click().run()
+
+    assert not at.exception
+    assert len(at.error) == 1 and "保存できませんでした" in at.error[0].value
+    assert stored_budgets(db_path) == ({"食費": 30000}, 100000)
+    assert "budget_total" in [w.key for w in at.text_input]  # 開いたまま

@@ -168,3 +168,124 @@ def test_init_db_adds_budget_tables_to_existing_db(tmp_path):
     assert db.list_category_budgets(conn)[0]["amount"] == 5000
     assert db.get_total_budget(conn) == 20000
     conn.close()
+
+
+# ---- まとめて保存(1トランザクション) ----
+
+def snapshot(conn):
+    return (
+        {b["category_name"]: b["amount"] for b in db.list_category_budgets(conn)},
+        db.get_total_budget(conn),
+    )
+
+
+@pytest.fixture
+def budgeted(conn):
+    """保存前の状態: 食費 30,000 / 娯楽 10,000 / 全体 100,000。"""
+    db.set_category_budget(conn, cid(conn, "食費"), 30000)
+    db.set_category_budget(conn, cid(conn, "娯楽"), 10000)
+    db.set_total_budget(conn, 100000)
+    return snapshot(conn)
+
+
+def test_save_budgets_applies_all_changes(conn, budgeted):
+    db.save_budgets(
+        conn,
+        total=80000,
+        category_amounts={
+            cid(conn, "食費"): 25000,    # 変更
+            cid(conn, "娯楽"): None,     # 削除
+            cid(conn, "交通費"): 6000,   # 追加
+            cid(conn, "医療"): None,     # 未設定のまま削除 → 何も起きない
+        },
+    )
+    assert snapshot(conn) == ({"食費": 25000, "交通費": 6000}, 80000)
+
+
+def test_save_budgets_can_delete_total(conn, budgeted):
+    db.save_budgets(conn, total=None, category_amounts={})
+    assert snapshot(conn) == (budgeted[0], None)
+
+
+def add_failing_trigger(conn, table, when="1"):
+    """指定テーブルへの書き込みを途中で失敗させるトリガー(テスト用)。"""
+    for event in ("INSERT", "UPDATE"):
+        conn.execute(
+            f"CREATE TRIGGER fail_{table}_{event.lower()} BEFORE {event} ON {table} "
+            f"WHEN {when} BEGIN SELECT RAISE(ABORT, 'テスト用の失敗'); END"
+        )
+
+
+def test_save_budgets_rolls_back_when_a_later_category_write_fails(conn, budgeted):
+    fun = cid(conn, "娯楽")
+    add_failing_trigger(conn, "category_budgets", when=f"NEW.category_id = {fun}")
+
+    with pytest.raises(sqlite3.Error):
+        db.save_budgets(
+            conn,
+            total=50000,
+            category_amounts={
+                cid(conn, "食費"): None,       # 削除(先に実行される)
+                cid(conn, "交通費"): 6000,     # 追加(先に実行される)
+                fun: 20000,                    # ここで失敗
+            },
+        )
+    assert snapshot(conn) == budgeted       # 何も変わっていない
+    assert not conn.in_transaction
+
+
+def test_save_budgets_rolls_back_when_total_write_fails(conn, budgeted):
+    add_failing_trigger(conn, "total_budget")
+
+    with pytest.raises(sqlite3.Error):
+        db.save_budgets(
+            conn,
+            total=50000,
+            category_amounts={cid(conn, "食費"): 1, cid(conn, "交通費"): 6000},
+        )
+    assert snapshot(conn) == budgeted
+    assert not conn.in_transaction
+
+
+def test_save_budgets_rolls_back_when_total_delete_fails(conn, budgeted):
+    conn.execute(
+        "CREATE TRIGGER fail_total_delete BEFORE DELETE ON total_budget "
+        "BEGIN SELECT RAISE(ABORT, 'テスト用の失敗'); END"
+    )
+    with pytest.raises(sqlite3.Error):
+        db.save_budgets(conn, total=None, category_amounts={cid(conn, "食費"): None})
+    assert snapshot(conn) == budgeted
+
+
+@pytest.mark.parametrize("bad", [0, -1, 1.5, "1000", True])
+def test_save_budgets_invalid_amount_changes_nothing(conn, budgeted, bad):
+    with pytest.raises(ValueError):
+        db.save_budgets(
+            conn, total=50000,
+            category_amounts={cid(conn, "食費"): None, cid(conn, "交通費"): bad},
+        )
+    assert snapshot(conn) == budgeted
+
+
+def test_save_budgets_invalid_total_changes_nothing(conn, budgeted):
+    with pytest.raises(ValueError):
+        db.save_budgets(conn, total=0, category_amounts={cid(conn, "食費"): None})
+    assert snapshot(conn) == budgeted
+
+
+def test_save_budgets_unknown_category_changes_nothing(conn, budgeted):
+    with pytest.raises(ValueError):
+        db.save_budgets(
+            conn, total=50000, category_amounts={cid(conn, "食費"): 1, 9999: 1000}
+        )
+    assert snapshot(conn) == budgeted
+
+
+def test_connection_usable_after_rollback(conn, budgeted):
+    add_failing_trigger(conn, "total_budget")
+    with pytest.raises(sqlite3.Error):
+        db.save_budgets(conn, total=1, category_amounts={})
+    conn.execute("DROP TRIGGER fail_total_budget_insert")
+    conn.execute("DROP TRIGGER fail_total_budget_update")
+    db.save_budgets(conn, total=1, category_amounts={cid(conn, "食費"): 2})
+    assert snapshot(conn) == ({"食費": 2, "娯楽": 10000}, 1)

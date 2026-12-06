@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date
 from os import PathLike
 
@@ -304,25 +304,52 @@ def list_category_budgets(conn: sqlite3.Connection) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def set_category_budget(conn: sqlite3.Connection, category_id: int, amount: int) -> None:
-    """カテゴリの月額予算を設定する(既にあれば上書き)。不正な入力は ValueError。"""
-    params = (_validate_category(conn, category_id), _validate_amount(amount))
-    with conn:
-        conn.execute(
+# 書き込み用の内部関数。コミットしないので、呼び出し側のトランザクションにまとめられる
+
+def _write_category_budget(conn: sqlite3.Connection, category_id: int, amount: int | None) -> int:
+    """amount が None なら削除、それ以外は追加または上書き。影響した行数を返す。"""
+    if amount is None:
+        cur = conn.execute("DELETE FROM category_budgets WHERE category_id = ?", (category_id,))
+    else:
+        cur = conn.execute(
             """
             INSERT INTO category_budgets (category_id, amount) VALUES (?, ?)
             ON CONFLICT (category_id)
             DO UPDATE SET amount = excluded.amount, updated_at = CURRENT_TIMESTAMP
             """,
-            params,
+            (category_id, amount),
         )
+    return cur.rowcount
+
+
+def _write_total_budget(conn: sqlite3.Connection, amount: int | None) -> int:
+    """amount が None なら削除、それ以外は追加または上書き。影響した行数を返す。"""
+    if amount is None:
+        cur = conn.execute("DELETE FROM total_budget WHERE id = 1")
+    else:
+        cur = conn.execute(
+            """
+            INSERT INTO total_budget (id, amount) VALUES (1, ?)
+            ON CONFLICT (id)
+            DO UPDATE SET amount = excluded.amount, updated_at = CURRENT_TIMESTAMP
+            """,
+            (amount,),
+        )
+    return cur.rowcount
+
+
+def set_category_budget(conn: sqlite3.Connection, category_id: int, amount: int) -> None:
+    """カテゴリの月額予算を設定する(既にあれば上書き)。不正な入力は ValueError。"""
+    category_id = _validate_category(conn, category_id)
+    amount = _validate_amount(amount)
+    with conn:
+        _write_category_budget(conn, category_id, amount)
 
 
 def delete_category_budget(conn: sqlite3.Connection, category_id: int) -> bool:
     """カテゴリの予算を削除する(予算なしに戻す)。設定がなければ False。"""
     with conn:
-        cur = conn.execute("DELETE FROM category_budgets WHERE category_id = ?", (category_id,))
-    return cur.rowcount > 0
+        return _write_category_budget(conn, category_id, None) > 0
 
 
 def get_total_budget(conn: sqlite3.Connection) -> int | None:
@@ -333,20 +360,38 @@ def get_total_budget(conn: sqlite3.Connection) -> int | None:
 
 def set_total_budget(conn: sqlite3.Connection, amount: int) -> None:
     """全体の月額予算を設定する(既にあれば上書き)。不正な入力は ValueError。"""
-    params = (_validate_amount(amount),)
+    amount = _validate_amount(amount)
     with conn:
-        conn.execute(
-            """
-            INSERT INTO total_budget (id, amount) VALUES (1, ?)
-            ON CONFLICT (id)
-            DO UPDATE SET amount = excluded.amount, updated_at = CURRENT_TIMESTAMP
-            """,
-            params,
-        )
+        _write_total_budget(conn, amount)
 
 
 def delete_total_budget(conn: sqlite3.Connection) -> bool:
     """全体の予算を削除する。設定がなければ False。"""
     with conn:
-        cur = conn.execute("DELETE FROM total_budget WHERE id = 1")
-    return cur.rowcount > 0
+        return _write_total_budget(conn, None) > 0
+
+
+def save_budgets(
+    conn: sqlite3.Connection,
+    total: int | None,
+    category_amounts: Mapping[int, int | None],
+) -> None:
+    """全体予算とカテゴリ別予算を、1回のトランザクションでまとめて反映する。
+
+    - total: 全体の月額予算。None なら削除
+    - category_amounts: {カテゴリ id: 金額}。金額が None ならそのカテゴリの予算を削除。
+      含まれないカテゴリは変更しない
+    先にすべての値を検証し(不正なら ValueError、何も書き込まない)、
+    書き込み中に例外が起きた場合はすべてロールバックして何も変更しない。
+    """
+    if total is not None:
+        total = _validate_amount(total)
+    validated = {
+        _validate_category(conn, category_id): (None if amount is None else _validate_amount(amount))
+        for category_id, amount in category_amounts.items()
+    }
+    # with conn: 正常終了でコミット、例外ならロールバック(途中の書き込みもすべて取り消す)
+    with conn:
+        for category_id, amount in validated.items():
+            _write_category_budget(conn, category_id, amount)
+        _write_total_budget(conn, total)

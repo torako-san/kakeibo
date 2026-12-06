@@ -2,6 +2,7 @@
 import hashlib
 import html
 import os
+import sqlite3
 import sys
 from contextlib import closing
 from datetime import date
@@ -225,18 +226,14 @@ def budget_dialog(
             return
         total = values.pop("total")
         try:
+            # 全項目を1回のトランザクションで反映する(途中で失敗したら何も変わらない)
             with open_db() as conn:
-                if total is None:
-                    db.delete_total_budget(conn)
-                else:
-                    db.set_total_budget(conn, total)
-                for cid, amount in values.items():
-                    if amount is None:
-                        db.delete_category_budget(conn, cid)
-                    else:
-                        db.set_category_budget(conn, cid, amount)
+                db.save_budgets(conn, total=total, category_amounts=values)
         except ValueError as e:
             st.error(f"保存できませんでした: {e}")
+            return
+        except sqlite3.Error:
+            st.error("保存できませんでした。データベースの書き込みに失敗したため、予算は変更していません。")
             return
         notify("予算を保存しました")
         st.rerun()
