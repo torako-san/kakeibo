@@ -1,5 +1,6 @@
 """kakeibo の画面。ロジックは kakeibo パッケージに置き、ここでは呼び出して表示するだけ。"""
 import hashlib
+import html
 import os
 import sys
 from contextlib import closing
@@ -12,7 +13,7 @@ import streamlit as st
 
 # src レイアウトのパッケージを `streamlit run app.py` から import できるようにする
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
-from kakeibo import analytics, db, forms, money, period  # noqa: E402
+from kakeibo import analytics, budget, db, forms, money, period  # noqa: E402
 
 DB_PATH = os.environ.get("KAKEIBO_DB_PATH", db.DEFAULT_DB_PATH)
 
@@ -43,12 +44,29 @@ STYLE = """
 }
 [data-testid="stMetric"] { padding: 1rem 1.25rem; }
 [class*="st-key-card-"] { padding: 1.25rem 1.5rem; }
-[class*="st-key-month-nav"] [data-testid="stMarkdownContainer"] { margin-bottom: 0; }
+[class*="st-key-month-nav"] [data-testid="stMarkdownContainer"],
+.st-key-budget-header [data-testid="stMarkdownContainer"] { margin-bottom: 0; }
+.st-key-budget-header .card-title { margin: 0; }
 .month-label {
     font-size: 1.35rem; font-weight: 700; min-width: 8.5rem; text-align: center;
 }
 .st-key-table-footer button p { white-space: nowrap; }
 .card-title { font-size: 1.05rem; font-weight: 700; margin: 0 0 .25rem; }
+/* 予算の進捗 */
+.budget-row { margin: .15rem 0 .6rem; }
+.budget-head, .budget-foot { display: flex; justify-content: space-between; gap: .75rem; }
+.budget-head { font-size: .92rem; }
+.budget-name { font-weight: 600; }
+.budget-amounts { font-variant-numeric: tabular-nums; color: #4B5563; }
+.budget-bar {
+    height: 8px; background: #E9ECF3; border-radius: 999px; overflow: hidden; margin: .35rem 0 .2rem;
+}
+.budget-fill { height: 100%; border-radius: 999px; background: #4F46E5; }
+.budget-foot { font-size: .8rem; color: #6B7280; font-variant-numeric: tabular-nums; }
+.level-warning .budget-fill { background: #F59E0B; }
+.level-warning .budget-left { color: #B45309; font-weight: 600; }
+.level-over .budget-fill { background: #E5484D; }
+.level-over .budget-left { color: #C9242B; font-weight: 600; }
 </style>
 """
 
@@ -63,6 +81,25 @@ def open_db():
 
 def yen(amount: int) -> str:
     return f"¥{amount:,}"
+
+
+def budget_row_html(name: str, status: budget.BudgetStatus, data_name: str | None = None) -> str:
+    """予算の進捗1行(名前・使用額/予算・進捗バー・残りまたは超過額)の HTML。"""
+    left = (
+        f"{yen(status.over)} 超過" if status.level is budget.Level.OVER
+        else f"残り {yen(status.remaining)}"
+    )
+    return (
+        f'<div class="budget-row level-{status.level.value}" '
+        f'data-name="{html.escape(data_name or name)}">'
+        f'<div class="budget-head"><span class="budget-name">{html.escape(name)}</span>'
+        f'<span class="budget-amounts">{yen(status.spent)} / {yen(status.budget)}</span></div>'
+        f'<div class="budget-bar"><div class="budget-fill" style="width: {status.progress:.1%}">'
+        f"</div></div>"
+        f'<div class="budget-foot"><span>{status.percent}%</span>'
+        f'<span class="budget-left">{left}</span></div>'
+        f"</div>"
+    )
 
 
 def conversion_note(raw: str, amount: int) -> str:
@@ -152,6 +189,59 @@ def edit_dialog(expense: dict, categories: dict[int, str]) -> None:
         st.rerun()
 
 
+@st.dialog("予算の設定", on_dismiss="rerun")
+def budget_dialog(
+    categories: dict[int, str], category_budgets: list[dict], total_budget: int | None
+) -> None:
+    current = {b["category_id"]: b["amount"] for b in category_budgets}
+    st.caption(
+        "予算は毎月同じ金額を使います。空欄にすると予算なし(設定の削除)になります。"
+        "全角・¥・カンマも入力できます。"
+    )
+    with st.form("budget_form", border=False):
+        total_text = st.text_input(
+            "全体の月額予算(円)", value="" if total_budget is None else str(total_budget),
+            placeholder="未設定", key="budget_total",
+        )
+        st.markdown("**カテゴリ別の月額予算(円)**")
+        cols = st.columns(2)
+        category_texts = {
+            cid: cols[i % 2].text_input(
+                name, value=str(current[cid]) if cid in current else "",
+                placeholder="未設定", key=f"budget_cat_{cid}",
+            )
+            for i, (cid, name) in enumerate(categories.items())
+        }
+        submitted = st.form_submit_button("保存", type="primary", width="stretch")
+
+    if submitted:
+        values, errors = forms.parse_budget_inputs({"total": total_text, **category_texts})
+        if errors:
+            labels = {"total": "全体", **categories}
+            st.error(
+                "保存できませんでした。次の項目を直してください。\n\n"
+                + "\n".join(f"- {labels[key]}: {message}" for key, message in errors.items())
+            )
+            return
+        total = values.pop("total")
+        try:
+            with open_db() as conn:
+                if total is None:
+                    db.delete_total_budget(conn)
+                else:
+                    db.set_total_budget(conn, total)
+                for cid, amount in values.items():
+                    if amount is None:
+                        db.delete_category_budget(conn, cid)
+                    else:
+                        db.set_category_budget(conn, cid, amount)
+        except ValueError as e:
+            st.error(f"保存できませんでした: {e}")
+            return
+        notify("予算を保存しました")
+        st.rerun()
+
+
 @st.dialog("明細を削除")
 def delete_dialog(expenses: list[dict], selected_ids: list[int]) -> None:
     by_id = {e["id"]: e for e in expenses}
@@ -198,6 +288,8 @@ with open_db() as conn:
     current = db.summarize(conn, month_start, month_end)
     previous = db.summarize(conn, prev_start, prev_end)
     by_category = db.sum_by_category(conn, month_start, month_end)
+    category_budgets = db.list_category_budgets(conn)
+    total_budget = db.get_total_budget(conn)
 
 colors = {
     name: CATEGORY_PALETTE[i % len(CATEGORY_PALETTE)]
@@ -243,7 +335,18 @@ else:
         help=f"前月の支出合計: {yen(previous['total'])}", border=True, height="stretch",
     )
 
-# ---- グラフ・明細 ----
+# 全体予算(設定されているときだけ)
+if total_budget is not None:
+    with st.container(key="card-total-budget"):
+        st.markdown(
+            budget_row_html(
+                f"全体予算({month.month}月)", budget.evaluate(current["total"], total_budget),
+                data_name="__total__",
+            ),
+            unsafe_allow_html=True,
+        )
+
+# ---- グラフ・予算・明細 ----
 
 col_chart, col_table = st.columns([2, 3], gap="medium")
 
@@ -274,6 +377,18 @@ with col_chart, st.container(key="card-chart"):
         st.altair_chart(
             (donut + center).properties(height=340, background="transparent"), width="stretch"
         )
+
+with col_chart, st.container(key="card-budget"):
+    with st.container(horizontal=True, vertical_alignment="center",
+                      horizontal_alignment="distribute", key="budget-header"):
+        st.markdown("<p class='card-title'>予算</p>", unsafe_allow_html=True)
+        if st.button("予算を設定", key="open_budget", icon=":material/tune:", type="tertiary"):
+            budget_dialog(categories, category_budgets, total_budget)
+    statuses = budget.evaluate_categories(category_budgets, dict(by_category))
+    if not statuses:
+        st.caption("カテゴリ別の予算は未設定です。「予算を設定」から設定できます。")
+    for name, status in statuses:
+        st.markdown(budget_row_html(name, status), unsafe_allow_html=True)
 
 with col_table, st.container(key="card-table"):
     st.markdown("<p class='card-title'>明細</p>", unsafe_allow_html=True)

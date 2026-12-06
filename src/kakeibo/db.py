@@ -33,6 +33,20 @@ CREATE TABLE IF NOT EXISTS expenses (
 );
 
 CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(date);
+
+-- カテゴリ別の月額予算(毎月同じ値)。行がなければ予算なし
+CREATE TABLE IF NOT EXISTS category_budgets (
+    category_id INTEGER PRIMARY KEY REFERENCES categories(id) ON DELETE CASCADE,
+    amount      INTEGER NOT NULL CHECK (typeof(amount) = 'integer' AND amount > 0),
+    updated_at  TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 全体の月額予算。id = 1 の1行だけ持てる。行がなければ予算なし
+CREATE TABLE IF NOT EXISTS total_budget (
+    id         INTEGER PRIMARY KEY CHECK (id = 1),
+    amount     INTEGER NOT NULL CHECK (typeof(amount) = 'integer' AND amount > 0),
+    updated_at TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 """
 
 DateLike = date | str
@@ -272,4 +286,67 @@ def delete_expense(conn: sqlite3.Connection, expense_id: int) -> bool:
     """支出を削除する。対象が存在しなければ False。"""
     with conn:
         cur = conn.execute("DELETE FROM expenses WHERE id = ?", (expense_id,))
+    return cur.rowcount > 0
+
+
+# ---- 予算 ----
+
+def list_category_budgets(conn: sqlite3.Connection) -> list[dict]:
+    """カテゴリ別予算を [{"category_id", "category_name", "amount"}] でカテゴリ id 順に返す。"""
+    rows = conn.execute(
+        """
+        SELECT b.category_id, c.name AS category_name, b.amount
+        FROM category_budgets b
+        JOIN categories c ON c.id = b.category_id
+        ORDER BY b.category_id
+        """
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def set_category_budget(conn: sqlite3.Connection, category_id: int, amount: int) -> None:
+    """カテゴリの月額予算を設定する(既にあれば上書き)。不正な入力は ValueError。"""
+    params = (_validate_category(conn, category_id), _validate_amount(amount))
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO category_budgets (category_id, amount) VALUES (?, ?)
+            ON CONFLICT (category_id)
+            DO UPDATE SET amount = excluded.amount, updated_at = CURRENT_TIMESTAMP
+            """,
+            params,
+        )
+
+
+def delete_category_budget(conn: sqlite3.Connection, category_id: int) -> bool:
+    """カテゴリの予算を削除する(予算なしに戻す)。設定がなければ False。"""
+    with conn:
+        cur = conn.execute("DELETE FROM category_budgets WHERE category_id = ?", (category_id,))
+    return cur.rowcount > 0
+
+
+def get_total_budget(conn: sqlite3.Connection) -> int | None:
+    """全体の月額予算。未設定なら None。"""
+    row = conn.execute("SELECT amount FROM total_budget WHERE id = 1").fetchone()
+    return None if row is None else row[0]
+
+
+def set_total_budget(conn: sqlite3.Connection, amount: int) -> None:
+    """全体の月額予算を設定する(既にあれば上書き)。不正な入力は ValueError。"""
+    params = (_validate_amount(amount),)
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO total_budget (id, amount) VALUES (1, ?)
+            ON CONFLICT (id)
+            DO UPDATE SET amount = excluded.amount, updated_at = CURRENT_TIMESTAMP
+            """,
+            params,
+        )
+
+
+def delete_total_budget(conn: sqlite3.Connection) -> bool:
+    """全体の予算を削除する。設定がなければ False。"""
+    with conn:
+        cur = conn.execute("DELETE FROM total_budget WHERE id = 1")
     return cur.rowcount > 0

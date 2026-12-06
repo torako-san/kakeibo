@@ -1,4 +1,5 @@
 """app.py の画面テスト(streamlit.testing.AppTest を使用)。"""
+import re
 from datetime import date
 from pathlib import Path
 
@@ -508,3 +509,130 @@ def test_edit_invalid_amount_text_keeps_original_and_dialog(seed, db_path, raw, 
     assert stored_by_id(db_path, target)["amount"] == 500  # 保存されていない
     assert not at.toast  # 「更新しました」は出ない
     assert dialog_open(at, k["amount"])
+
+
+# ---- 予算 ----
+# カテゴリ id: 1=食費, 2=日用品, 3=交通費, 7=娯楽, 9=医療
+SUBMIT_BUDGET = "FormSubmitter:budget_form-保存"
+
+
+def set_budgets(db_path, by_category=None, total=None):
+    conn = db.connect(db_path)
+    db.init_db(conn)
+    for category_id, amount in (by_category or {}).items():
+        db.set_category_budget(conn, category_id, amount)
+    if total is not None:
+        db.set_total_budget(conn, total)
+    conn.close()
+
+
+def budget_rows(at):
+    """表示中の予算行を {カテゴリ名: HTML} で返す。全体予算は "__total__"。"""
+    rows = {}
+    for m in at.markdown:
+        found = re.search(r'class="budget-row[^"]*" data-name="([^"]+)"', m.value)
+        if found:
+            rows[found.group(1)] = m.value
+    return rows
+
+
+def stored_budgets(db_path):
+    conn = db.connect(db_path)
+    try:
+        return (
+            {b["category_name"]: b["amount"] for b in db.list_category_budgets(conn)},
+            db.get_total_budget(conn),
+        )
+    finally:
+        conn.close()
+
+
+def test_budget_display_levels(seed, db_path):
+    # 当月の使用額: 食費 1,000 / 交通費 500 / 娯楽 3,000 / 日用品 0
+    set_budgets(db_path, {1: 1000, 3: 600, 7: 2000, 2: 5000})
+    at = run_app()
+    rows = budget_rows(at)
+
+    assert set(rows) == {"食費", "日用品", "交通費", "娯楽"}  # 予算なしのカテゴリは出ない
+    assert "¥1,000 / ¥1,000" in rows["食費"] and "level-warning" in rows["食費"]  # ちょうど100%
+    assert "残り ¥0" in rows["食費"]
+    assert "¥500 / ¥600" in rows["交通費"] and "level-warning" in rows["交通費"]  # 83%
+    assert "¥3,000 / ¥2,000" in rows["娯楽"] and "level-over" in rows["娯楽"]
+    assert "¥1,000 超過" in rows["娯楽"]
+    assert "¥0 / ¥5,000" in rows["日用品"] and "level-ok" in rows["日用品"]
+    assert "残り ¥5,000" in rows["日用品"]
+    assert "__total__" not in rows  # 全体予算は未設定
+
+
+def test_budget_display_follows_month_navigation(seed, db_path):
+    set_budgets(db_path, {1: 1000})
+    at = run_app()
+    at.button(key="prev_month").click().run()
+    row = budget_rows(at)["食費"]
+    assert "¥2,000 / ¥1,000" in row and "level-over" in row
+
+
+def test_total_budget_progress(seed, db_path):
+    set_budgets(db_path, total=4000)  # 当月合計 4,500
+    rows = budget_rows(run_app())
+    assert "¥4,500 / ¥4,000" in rows["__total__"]
+    assert "level-over" in rows["__total__"] and "¥500 超過" in rows["__total__"]
+
+
+def test_no_budget_shows_hint(seed, db_path):
+    at = run_app()
+    assert budget_rows(at) == {}
+    assert any("予算は未設定" in c.value for c in at.caption)
+
+
+def open_budget(at):
+    at.button(key="open_budget").click().run()
+    assert not at.exception
+    return at
+
+
+def test_budget_dialog_has_current_values(seed, db_path):
+    set_budgets(db_path, {1: 30000}, total=100000)
+    at = open_budget(run_app())
+    assert at.text_input(key="budget_total").value == "100000"
+    assert at.text_input(key="budget_cat_1").value == "30000"
+    assert at.text_input(key="budget_cat_3").value == ""
+
+
+def test_budget_dialog_set_update_delete(seed, db_path):
+    set_budgets(db_path, {1: 30000, 7: 10000})
+    at = open_budget(run_app())
+    at.text_input(key="budget_total").set_value("１０，０００")   # 新規(全角)
+    at.text_input(key="budget_cat_1").set_value("¥25,000円")       # 変更
+    at.text_input(key="budget_cat_7").set_value("")                # 削除
+    at.text_input(key="budget_cat_3").set_value("600")             # 新規
+    at.button(key=SUBMIT_BUDGET).click().run()
+
+    assert not at.exception
+    assert stored_budgets(db_path) == ({"食費": 25000, "交通費": 600}, 10000)
+    assert any("予算を保存しました" in t.value for t in at.toast)
+    assert "budget_total" not in [w.key for w in at.text_input]  # 閉じている
+    assert set(budget_rows(at)) == {"食費", "交通費", "__total__"}
+
+
+def test_budget_dialog_clear_total(seed, db_path):
+    set_budgets(db_path, total=50000)
+    at = open_budget(run_app())
+    at.text_input(key="budget_total").set_value("  ")
+    at.button(key=SUBMIT_BUDGET).click().run()
+    assert stored_budgets(db_path) == ({}, None)
+
+
+@pytest.mark.parametrize("raw, reason", [("0", "1円以上"), ("abc", "数字"), ("ー100", "マイナス"), ("1.5", "小数")])
+def test_budget_dialog_invalid_input_saves_nothing(seed, db_path, raw, reason):
+    set_budgets(db_path, {1: 30000})
+    at = open_budget(run_app())
+    at.text_input(key="budget_cat_3").set_value("600")   # 正しい入力があっても
+    at.text_input(key="budget_cat_7").set_value(raw)     # 1つでも不正なら何も保存しない
+    at.button(key=SUBMIT_BUDGET).click().run()
+
+    assert not at.exception
+    assert len(at.error) == 1
+    assert "娯楽" in at.error[0].value and reason in at.error[0].value
+    assert stored_budgets(db_path) == ({"食費": 30000}, None)
+    assert "budget_total" in [w.key for w in at.text_input]  # 開いたまま
