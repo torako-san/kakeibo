@@ -1,5 +1,4 @@
 """kakeibo の画面。ロジックは kakeibo パッケージに置き、ここでは呼び出して表示するだけ。"""
-import sqlite3
 import sys
 from datetime import date
 from pathlib import Path
@@ -10,12 +9,17 @@ import streamlit as st
 
 # src レイアウトのパッケージを `streamlit run app.py` から import できるようにする
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
-from kakeibo import analytics, budget, csv_io, db, db_session, forms, money, period, selection  # noqa: E402,E501
-from kakeibo.schemas import BudgetStatus, ExpenseFilter, YearMonth  # noqa: E402
+from kakeibo import analytics, budget, db_session, period, selection  # noqa: E402
+from kakeibo.errors import NotFoundError, StorageError, ValidationError  # noqa: E402
+from kakeibo.schemas import (  # noqa: E402
+    BudgetIn, BudgetSettings, BudgetStatus, ExpenseFilter, ExpenseIn, ExpenseOut, YearMonth,
+)
 from kakeibo.services import budgets as budget_service  # noqa: E402
 from kakeibo.services import categories as category_service  # noqa: E402
+from kakeibo.services import csv_files as csv_service  # noqa: E402
 from kakeibo.services import expenses as expense_service  # noqa: E402
 from kakeibo.services import reports  # noqa: E402
+from kakeibo.ui import forms as ui_forms  # noqa: E402
 from kakeibo.ui import assets  # noqa: E402
 
 # ---- 見た目の設定(色はここにまとめる。CSS・HTML は src/kakeibo/ui/ にある) ----
@@ -73,6 +77,11 @@ def conversion_note(raw: str, amount: int) -> str:
     return "" if entered == str(amount) else f"(入力「{entered}」→ {yen(amount)} として保存)"
 
 
+def first_error(error: ValidationError) -> str:
+    """ValidationError の最初の項目の理由(これまでの画面と同じく、1つだけ表示する)。"""
+    return next(iter(error.errors.values()))
+
+
 def notify(message: str, kind: str = "success") -> None:
     """ダイアログを閉じたあとの再実行で表示するメッセージを予約する。"""
     st.session_state.flash = (kind, message)
@@ -99,7 +108,7 @@ def add_dialog(categories: dict[int, str]) -> None:
     with st.form("add_form", border=False):
         expense_date = st.date_input("日付", value=date.today(), key="expense_date")
         # 数値入力欄(type="number")は、ブラウザが数値と認めない入力を空として扱い、
-        # 既定値で保存されてしまう。文字列で受け取り money.parse_amount で正規化する
+        # 既定値で保存されてしまう。文字列で受け取り、サービス層で正規化する
         amount_text = st.text_input(
             "金額(円)", placeholder="例: 1200(全角・¥・カンマも可)", key="amount"
         )
@@ -111,24 +120,25 @@ def add_dialog(categories: dict[int, str]) -> None:
 
     if submitted:
         try:
-            amount = money.parse_amount(amount_text)
             with open_db() as conn:
-                db.add_expense(conn, expense_date, amount, category_id, memo)
-        except ValueError as e:
-            st.error(f"登録できませんでした: {e}")
+                saved = expense_service.create_expense(
+                    conn, ExpenseIn(expense_date, amount_text, category_id, memo)
+                )
+        except ValidationError as e:
+            st.error(f"登録できませんでした: {first_error(e)}")
         else:
             notify(
-                f"{expense_date:%m/%d} {categories[category_id]} {yen(amount)} を登録しました"
-                + conversion_note(amount_text, amount)
+                f"{saved.date:%m/%d} {saved.category_name} {yen(saved.amount)} を登録しました"
+                + conversion_note(amount_text, saved.amount)
             )
             st.rerun()
 
 
 @st.dialog("明細を編集", on_dismiss="rerun")
-def edit_dialog(expense: dict, categories: dict[int, str]) -> None:
+def edit_dialog(expense: ExpenseOut, categories: dict[int, str]) -> None:
     # key に支出 ID を含め、別の支出を編集したときに入力値が引き継がれないようにする
-    eid = expense["id"]
-    values = forms.form_defaults(expense)
+    eid = expense.id
+    values = ui_forms.edit_form_defaults(expense)
     options = list(categories)
     with st.form(f"edit_form_{eid}", border=False):
         expense_date = st.date_input("日付", value=values["expense_date"], key=f"edit_date_{eid}")
@@ -145,27 +155,27 @@ def edit_dialog(expense: dict, categories: dict[int, str]) -> None:
 
     if submitted:
         try:
-            amount = money.parse_amount(amount_text)
             with open_db() as conn:
-                updated = db.update_expense(conn, eid, expense_date, amount, category_id, memo)
-        except ValueError as e:
-            st.error(f"保存できませんでした: {e}")
+                saved = expense_service.update_expense(
+                    conn, eid, ExpenseIn(expense_date, amount_text, category_id, memo)
+                )
+        except ValidationError as e:
+            st.error(f"保存できませんでした: {first_error(e)}")
             return
-        if updated:
-            notify(
-                f"{expense_date:%m/%d} {categories[category_id]} {yen(amount)} に更新しました"
-                + conversion_note(amount_text, amount)
-            )
-        else:
+        except NotFoundError:
             notify("この明細は既に削除されています。編集内容は保存されませんでした。", "error")
+        else:
+            notify(
+                f"{saved.date:%m/%d} {saved.category_name} {yen(saved.amount)} に更新しました"
+                + conversion_note(amount_text, saved.amount)
+            )
         st.rerun()
 
 
 @st.dialog("予算の設定", on_dismiss="rerun")
-def budget_dialog(
-    categories: dict[int, str], category_budgets: list[dict], total_budget: int | None
-) -> None:
-    current = {b["category_id"]: b["amount"] for b in category_budgets}
+def budget_dialog(categories: dict[int, str], settings: BudgetSettings) -> None:
+    current = {b.category_id: b.amount for b in settings.categories}
+    total_budget = settings.total
     # key は CSS(ui/static/style.css)で予算ダイアログだけを対象にするために付ける
     with st.container(key="budget-dialog"):
         st.caption(
@@ -189,23 +199,24 @@ def budget_dialog(
             submitted = st.form_submit_button("保存", type="primary", width="stretch")
 
     if submitted:
-        values, errors = forms.parse_budget_inputs({"total": total_text, **category_texts})
-        if errors:
-            labels = {"total": "全体", **categories}
-            st.error(
-                "保存できませんでした。次の項目を直してください。\n\n"
-                + "\n".join(f"- {labels[key]}: {message}" for key, message in errors.items())
-            )
-            return
-        total = values.pop("total")
         try:
             # 全項目を1回のトランザクションで反映する(途中で失敗したら何も変わらない)
             with open_db() as conn:
-                db.save_budgets(conn, total=total, category_amounts=values)
-        except ValueError as e:
-            st.error(f"保存できませんでした: {e}")
+                budget_service.save_budgets(
+                    conn, BudgetIn(total=total_text, categories=category_texts)
+                )
+        except ValidationError as e:
+            labels = {
+                budget_service.TOTAL_FIELD: "全体",
+                **{budget_service.category_field(cid): name for cid, name in categories.items()},
+            }
+            st.error(
+                "保存できませんでした。次の項目を直してください。\n\n"
+                + "\n".join(f"- {labels.get(key, key)}: {message}"
+                             for key, message in e.errors.items())
+            )
             return
-        except sqlite3.Error:
+        except StorageError:
             st.error("保存できませんでした。データベースの書き込みに失敗したため、予算は変更していません。")
             return
         notify("予算を保存しました")
@@ -223,86 +234,86 @@ def import_dialog(categories: dict[int, str]) -> None:
     if uploaded is None:
         return
 
+    data = uploaded.getvalue()
     try:
-        result = csv_io.parse_csv(
-            uploaded.getvalue(), {name: cid for cid, name in categories.items()}
-        )
-    except csv_io.CsvError as e:
-        st.error(f"読み込めませんでした: {e}")
+        with open_db() as conn:
+            preview = csv_service.preview_import(conn, data)  # DB は変更しない
+    except ValidationError as e:
+        st.error(f"読み込めませんでした: {first_error(e)}")
         return
-    dates = [r.expense_date for r in result.rows]
-    with open_db() as conn:
-        existing = db.list_expenses(conn, start=min(dates), end=max(dates)) if dates else []
-    plan = csv_io.build_plan(result, existing)
 
     summary = st.container()  # 件数は重複の選択を反映してから表示する
-    st.caption(f"文字コード: {plan.encoding}")
+    st.caption(f"文字コード: {preview.encoding}")
     include_duplicates = st.checkbox(
-        f"既存と重複している{len(plan.duplicates)}件も取り込む",
-        key="import_include_dups", disabled=not plan.duplicates,
+        f"既存と重複している{preview.duplicate_count}件も取り込む",
+        key="import_include_dups", disabled=not preview.duplicate_count,
         help="日付・金額・カテゴリ・メモがすべて同じ支出が既にある行です",
     )
-    to_import = plan.rows_to_import(include_duplicates)
+    to_import = preview.count_to_import(include_duplicates)
     with summary:
         col_new, col_dup, col_err = st.columns(3)
-        col_new.metric("取り込み予定", f"{len(to_import)}件", border=True)
-        col_dup.metric("重複", f"{len(plan.duplicates)}件", border=True)
-        col_err.metric("エラー", f"{len(plan.errors)}件", border=True)
+        col_new.metric("取り込み予定", f"{to_import}件", border=True)
+        col_dup.metric("重複", f"{preview.duplicate_count}件", border=True)
+        col_err.metric("エラー", f"{len(preview.errors)}件", border=True)
 
-    if plan.errors:
+    if preview.errors:
         st.error("エラーの行があるため取り込めません。CSV を直してから、もう一度選んでください。")
         st.dataframe(
-            pd.DataFrame({"行": [e.line for e in plan.errors],
-                          "内容": [e.message for e in plan.errors]}),
-            hide_index=True, width="stretch", height=min(38 + 35 * len(plan.errors), 280),
+            pd.DataFrame({"行": [e.line for e in preview.errors],
+                          "内容": [e.message for e in preview.errors]}),
+            hide_index=True, width="stretch", height=min(38 + 35 * len(preview.errors), 280),
         )
-    if plan.rows:
-        duplicate_lines = {r.line for r in plan.duplicates}
-        st.markdown("**プレビュー(先頭5件)**")
+    if preview.head:
+        st.markdown(f"**プレビュー(先頭{csv_service.HEAD_ROWS}件)**")
         st.dataframe(
             pd.DataFrame({
-                "行番号": [r.line for r in plan.rows[:5]],
-                "日付": [r.expense_date for r in plan.rows[:5]],
-                "カテゴリ": [r.category_name for r in plan.rows[:5]],
-                "メモ": [r.memo for r in plan.rows[:5]],
-                "金額": [r.amount for r in plan.rows[:5]],
-                "状態": ["重複" if r.line in duplicate_lines else "新規" for r in plan.rows[:5]],
+                "行番号": [r.line for r in preview.head],
+                "日付": [r.date for r in preview.head],
+                "カテゴリ": [r.category_name for r in preview.head],
+                "メモ": [r.memo for r in preview.head],
+                "金額": [r.amount for r in preview.head],
+                "状態": ["重複" if r.duplicate else "新規" for r in preview.head],
             }),
             hide_index=True, width="stretch",
             column_config={"金額": st.column_config.NumberColumn(format="yen")},
         )
-    elif not plan.errors:
+    elif not preview.errors:
         st.info("取り込める行がありません。")
 
     if st.button(
-        f"{len(to_import)}件を取り込む", key="confirm_import", type="primary", width="stretch",
-        disabled=not plan.can_import or not to_import,
+        f"{to_import}件を取り込む", key="confirm_import", type="primary", width="stretch",
+        disabled=not preview.can_import or not to_import,
     ):
         try:
-            # 1回のトランザクションで追加する(途中で失敗したら何も追加しない)
+            # 検証と重複判定をやり直してから、1回のトランザクションで追加する
+            # (途中で失敗したら何も追加しない)
             with open_db() as conn:
-                added = db.add_expenses(
-                    conn, [(r.expense_date, r.amount, r.category_id, r.memo) for r in to_import]
-                )
-        except (ValueError, sqlite3.Error):
+                result = csv_service.import_csv(conn, data, include_duplicates)
+        except StorageError:
             st.error("取り込めませんでした。データベースへの書き込みに失敗したため、何も取り込んでいません。")
             return
+        except ValidationError as e:  # プレビューのあとでカテゴリなどが変わった場合
+            st.error(f"取り込めませんでした: {first_error(e)}")
+            return
         reset_table_selection()
-        skipped = len(plan.rows) - added
-        notify(f"{added}件を取り込みました" + (f"(重複 {skipped}件は取り込んでいません)" if skipped else ""))
+        skipped = result.skipped_duplicates
+        notify(
+            f"{result.added}件を取り込みました"
+            + (f"(重複 {skipped}件は取り込んでいません)" if skipped else "")
+        )
         st.rerun()
 
 
 @st.dialog("明細を削除")
-def delete_dialog(expenses: list[dict], selected_ids: list[int]) -> None:
-    by_id = {e["id"]: e for e in expenses}
+def delete_dialog(expenses: list[ExpenseOut], selected_ids: list[int]) -> None:
+    by_id = {e.id: e for e in expenses}
     ids = st.multiselect(
         "削除する明細",
         options=list(by_id),
         default=[i for i in selected_ids if i in by_id],
         format_func=lambda i: (
-            f"{by_id[i]['date']}  {by_id[i]['category_name']}  "
-            f"{yen(by_id[i]['amount'])}  {by_id[i]['memo']}"
+            f"{by_id[i].date}  {by_id[i].category_name}  "
+            f"{yen(by_id[i].amount)}  {by_id[i].memo}"
         ),
         placeholder="削除する明細を選んでください",
         key="delete_ids",
@@ -316,7 +327,7 @@ def delete_dialog(expenses: list[dict], selected_ids: list[int]) -> None:
             st.error("削除する明細を選んでください。")
             return
         with open_db() as conn:
-            deleted = sum(db.delete_expense(conn, i) for i in ids)
+            deleted = expense_service.delete_expenses(conn, ids)
         reset_table_selection()
         notify(f"{deleted}件を削除しました")
         st.rerun()
@@ -343,7 +354,6 @@ with open_db() as conn:
     budget_settings = budget_service.get_budget_settings(conn)
     budget_overview = budget_service.budget_overview(conn, current_month)
     all_count = expense_service.summarize_expenses(conn).count
-total_budget = budget_settings.total
 
 colors = {
     name: CATEGORY_PALETTE[i % len(CATEGORY_PALETTE)]
@@ -487,9 +497,7 @@ with col_chart, st.container(key="card-budget"):
                       horizontal_alignment="distribute", key="budget-header"):
         st.markdown(assets.render("card_title.html", title="予算"), unsafe_allow_html=True)
         if st.button("予算を設定", key="open_budget", icon=":material/tune:", type="tertiary"):
-            budget_dialog(
-                categories, [c.to_dict() for c in budget_settings.categories], total_budget
-            )
+            budget_dialog(categories, budget_settings)
     if not budget_overview.categories:
         st.caption("カテゴリ別の予算は未設定です。「予算を設定」から設定できます。")
     for item in budget_overview.categories:
@@ -517,22 +525,20 @@ with col_table, st.container(key="card-table"):
         start=start, end=end, category_ids=tuple(category_ids), keyword=keyword.strip()
     )
     with open_db() as conn:
-        expense_items = expense_service.list_expenses(conn, expense_filter)
+        expenses = expense_service.list_expenses(conn, expense_filter)
         found = expense_service.summarize_expenses(conn, expense_filter)
-    # ダイアログ・CSV 書き出し(書き込み側。次の段階で整理する)には、これまでどおり dict で渡す
-    expenses = [e.to_dict() for e in expense_items]
 
     table_df = pd.DataFrame(
         {
-            "日付": pd.to_datetime([e.date for e in expense_items]),
-            "カテゴリ": [[e.category_name] for e in expense_items],
-            "メモ": [e.memo for e in expense_items],
-            "金額": pd.Series([e.amount for e in expense_items], dtype="int64"),
+            "日付": pd.to_datetime([e.date for e in expenses]),
+            "カテゴリ": [[e.category_name] for e in expenses],
+            "メモ": [e.memo for e in expenses],
+            "金額": pd.Series([e.amount for e in expenses], dtype="int64"),
         }
     )
     # 選択は支出 ID(selected_ids)で持ち、表の位置ベースの状態は key で作り直す
     # (詳しくは kakeibo.selection)
-    visible_ids = [e.id for e in expense_items]
+    visible_ids = [e.id for e in expenses]
     st.session_state.selected_ids = selection.prune(st.session_state.selected_ids, visible_ids)
     event = st.dataframe(
         table_df,
@@ -567,7 +573,7 @@ with col_table, st.container(key="card-table"):
         )
         if st.button("編集", key="open_edit", icon=":material/edit:", width="content",
                      disabled=len(selected_ids) != 1, help="1件だけ選択すると編集できます"):
-            edit_dialog(next(e for e in expenses if e["id"] == selected_ids[0]), categories)
+            edit_dialog(next(e for e in expenses if e.id == selected_ids[0]), categories)
         delete_label = f"削除({len(selected_ids)}件)" if selected_ids else "削除…"
         if st.button(delete_label, key="open_delete", icon=":material/delete:",
                      width="content", disabled=not expenses):
@@ -582,14 +588,13 @@ with col_table, st.container(key="card-csv"):
             "書き出す範囲", options=list(scope_labels), format_func=scope_labels.get,
             key="export_scope", horizontal=True,
         )
-        if scope == "all":
-            with open_db() as conn:
-                export_rows = [e.to_dict() for e in expense_service.list_expenses(conn)]
-        else:
-            export_rows = expenses
+        with open_db() as conn:  # 日付の古い順の CSV
+            export_data = csv_service.export_csv(
+                conn, None if scope == "all" else expense_filter
+            )
         st.download_button(
             "CSVをダウンロード",
-            data=csv_io.export_csv(reversed(export_rows)),  # 日付の古い順
+            data=export_data,
             file_name=f"kakeibo_{scope}_{date.today():%Y%m%d}.csv",
             mime="text/csv", key="export_csv", icon=":material/download:", on_click="ignore",
         )

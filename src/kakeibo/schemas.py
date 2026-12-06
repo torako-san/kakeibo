@@ -8,7 +8,7 @@
 import datetime as dt
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from enum import Enum
 
 from kakeibo import budget, period
@@ -28,6 +28,8 @@ def _jsonable(value: object) -> object:
         return value.isoformat()
     if isinstance(value, (list, tuple)):
         return [_jsonable(v) for v in value]
+    if isinstance(value, Mapping):
+        return {k: _jsonable(v) for k, v in value.items()}
     return value
 
 
@@ -210,3 +212,73 @@ class BudgetOverview(Schema):
     month: YearMonth
     total: BudgetStatus | None                    # 全体予算の状態(未設定なら None)
     categories: tuple[CategoryBudgetStatus, ...]  # 予算を設定したカテゴリだけ(カテゴリ id 順)
+
+
+# ---- 書き込みの入力 ----
+
+@dataclass(frozen=True)
+class ExpenseIn(Schema):
+    """支出の登録・編集の入力。検証はサービス層で行う。
+
+    date は date または "YYYY-MM-DD"。amount は整数または文字列(「１２３４」「￥1,234」など)。
+    """
+
+    date: dt.date | str
+    amount: int | str | None
+    category_id: int
+    memo: str = ""
+
+
+@dataclass(frozen=True)
+class BudgetIn(Schema):
+    """予算の保存の入力。金額は整数または文字列。None・空白は「予算なし」(削除)。
+
+    categories: {カテゴリ id: 金額}。含まれないカテゴリは変更しない。
+    """
+
+    total: int | str | None
+    categories: Mapping[int, int | str | None] = field(default_factory=dict)
+
+
+# ---- CSV の取り込み ----
+
+@dataclass(frozen=True)
+class ImportErrorRow(Schema):
+    line: int                 # ファイル上の行番号(ヘッダーが1行目)
+    reasons: tuple[str, ...]
+
+    @property
+    def message(self) -> str:
+        return " / ".join(self.reasons)
+
+
+@dataclass(frozen=True)
+class ImportPreviewRow(Schema):
+    line: int
+    date: dt.date
+    amount: int
+    category_id: int
+    category_name: str
+    memo: str
+    duplicate: bool           # 既存の支出と重複している
+
+
+@dataclass(frozen=True)
+class ImportPreview(Schema):
+    encoding: str                        # 判定した文字コード("UTF-8" など)
+    valid_count: int                     # エラーのない行の数(重複を含む)
+    new_count: int                       # そのうち重複でない行の数
+    duplicate_count: int                 # そのうち既存と重複する行の数
+    errors: tuple[ImportErrorRow, ...]   # エラー行(1行でもあれば取り込めない)
+    head: tuple[ImportPreviewRow, ...]   # エラーのない行の先頭数件
+    can_import: bool                     # エラー行がなく、取り込める行がある
+
+    def count_to_import(self, include_duplicates: bool) -> int:
+        """取り込み予定の件数。"""
+        return self.valid_count if include_duplicates else self.new_count
+
+
+@dataclass(frozen=True)
+class ImportResult(Schema):
+    added: int                # 追加した件数
+    skipped_duplicates: int   # 重複のため追加しなかった件数

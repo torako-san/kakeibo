@@ -1,10 +1,16 @@
-"""画面のフォームと DB の値の変換。"""
+"""画面のフォームと DB の値の変換(互換用)。
+
+新しいコードでは使わない:
+- 入力の検証は kakeibo.services.validation(parse_budget_inputs はそれを呼ぶだけ)
+- 編集フォームの初期値は kakeibo.ui.forms.edit_form_defaults
+既存のテスト(tests/test_forms.py)のために残している。
+"""
 
 from collections.abc import Mapping
 from datetime import date
 from typing import TypeVar
 
-from kakeibo import money
+from kakeibo.services import validation
 
 K = TypeVar("K")
 
@@ -28,11 +34,8 @@ def parse_budget_inputs(raw: Mapping[K, str | None]) -> tuple[dict[K, int | None
     values: dict[K, int | None] = {}
     errors: dict[K, str] = {}
     for key, text in raw.items():
-        if text is None or not text.strip():
-            values[key] = None
-            continue
         try:
-            values[key] = money.parse_amount(text)
+            values[key] = validation.optional_amount(text)
         except ValueError as e:
             errors[key] = str(e)
     return values, errors

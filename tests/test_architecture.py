@@ -56,3 +56,28 @@ def test_importing_services_does_not_load_streamlit():
         env={"PYTHONPATH": str(PACKAGE_DIR.parent)},
     )
     assert out.stdout.strip() == "[]"
+
+
+APP_PATH = PACKAGE_DIR.parents[1] / "app.py"
+# 画面(app.py・ui/)が直接使ってはいけないモジュール。DB・検証・CSV の処理はサービス層を通す
+FORBIDDEN_IN_UI = {"sqlite3", "kakeibo.db", "kakeibo.db_ext", "kakeibo.csv_io", "kakeibo.money",
+                   "kakeibo.forms"}
+
+
+def ui_imports(path: Path) -> set[str]:
+    names = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            names.add(node.module)
+            names.update(f"{node.module}.{alias.name}" for alias in node.names)
+    return names
+
+
+def test_ui_does_not_use_db_or_logic_modules_directly():
+    files = [APP_PATH, *sorted(UI_DIR.rglob("*.py"))]
+    offenders = {
+        p.name: sorted(ui_imports(p) & FORBIDDEN_IN_UI) for p in files
+    }
+    assert {k: v for k, v in offenders.items() if v} == {}

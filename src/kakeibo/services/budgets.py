@@ -1,10 +1,22 @@
-"""予算の読み取り(設定値と、月ごとの使用状況)。"""
+"""予算の読み取り(設定値と、月ごとの使用状況)と保存。"""
 import sqlite3
+from datetime import date
 
 from kakeibo import budget, db
+from kakeibo.errors import storage_errors, value_errors_as
 from kakeibo.schemas import (
-    BudgetOverview, BudgetSettings, BudgetStatus, CategoryBudget, CategoryBudgetStatus, YearMonth,
+    BudgetIn, BudgetOverview, BudgetSettings, BudgetStatus, CategoryBudget, CategoryBudgetStatus,
+    YearMonth,
 )
+from kakeibo.services import categories, validation
+
+# ValidationError の項目名
+TOTAL_FIELD = "total"
+
+
+def category_field(category_id: int) -> str:
+    """カテゴリ別予算の項目名(例: "categories.7")。"""
+    return f"categories.{category_id}"
 
 
 def get_budget_settings(conn: sqlite3.Connection) -> BudgetSettings:
@@ -35,3 +47,30 @@ def budget_overview(conn: sqlite3.Connection, month: YearMonth) -> BudgetOvervie
             for c, (_, s) in zip(settings.categories, statuses, strict=True)
         ),
     )
+
+
+def save_budgets(
+    conn: sqlite3.Connection, data: BudgetIn, month: YearMonth | None = None
+) -> BudgetOverview:
+    """全体予算とカテゴリ別予算を保存し、month(省略時は今月)の予算の状態を返す。
+
+    金額は整数または文字列。None・空白は予算なし(削除)。data.categories に含まれない
+    カテゴリは変更しない。すべての項目を確認し、エラーは1つの ValidationError にまとめる
+    (何も保存しない)。保存は db.save_budgets の1トランザクションで行う。
+    """
+    errors = validation.ErrorCollector()
+    total = errors.check(TOTAL_FIELD, validation.optional_amount, data.total)
+    known = {c.id for c in categories.list_categories(conn)}
+    amounts: dict[int, int | None] = {}
+    for category_id, raw in data.categories.items():
+        amounts[category_id] = errors.check(
+            category_field(category_id), validation.optional_amount, raw
+        )
+        if category_id not in known:
+            errors.add(category_field(category_id), f"存在しないカテゴリです: {category_id!r}")
+    errors.raise_if_any()
+
+    # db.py も検証する。ここで ValueError になるのは、検証の直後にカテゴリが消えた場合だけ
+    with storage_errors(), value_errors_as("categories"):
+        db.save_budgets(conn, total=total, category_amounts=amounts)
+    return budget_overview(conn, month or YearMonth.from_date(date.today()))
