@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Sequence
 from datetime import date
 from os import PathLike
 
@@ -113,22 +114,56 @@ def add_expense(
     return cur.lastrowid
 
 
-def list_expenses(
-    conn: sqlite3.Connection,
+def _escape_like(text: str) -> str:
+    """LIKE のワイルドカード(% _)とエスケープ文字自身を無効化する。"""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _build_where(
     start: DateLike | None = None,
     end: DateLike | None = None,
-) -> list[dict]:
-    """支出一覧を新しい順に返す。start / end は両端を含む。"""
+    category_ids: Sequence[int] | None = None,
+    keyword: str | None = None,
+) -> tuple[str, list]:
+    """絞り込み条件(すべて AND)の WHERE 句とパラメータを作る。
+
+    SQL に入るのは固定の文字列とプレースホルダだけで、値はパラメータで渡す。
+    """
     conditions: list[str] = []
-    params: list[str] = []
+    params: list = []
     if start is not None:
         conditions.append("e.date >= ?")
         params.append(_to_iso_date(start))
     if end is not None:
         conditions.append("e.date <= ?")
         params.append(_to_iso_date(end))
+    if category_ids:
+        placeholders = ", ".join("?" for _ in category_ids)
+        conditions.append(f"e.category_id IN ({placeholders})")
+        params.extend(category_ids)
+    if keyword:
+        # SQLite の LIKE は ASCII の大文字小文字を区別しない
+        conditions.append("e.memo LIKE ? ESCAPE '\\'")
+        params.append(f"%{_escape_like(keyword)}%")
     where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    return where, params
 
+
+def list_expenses(
+    conn: sqlite3.Connection,
+    start: DateLike | None = None,
+    end: DateLike | None = None,
+    category_ids: Sequence[int] | None = None,
+    keyword: str | None = None,
+) -> list[dict]:
+    """支出一覧を新しい順に返す。
+
+    - start / end: 期間(両端を含む)
+    - category_ids: いずれかのカテゴリに一致(None または空なら絞り込まない)
+    - keyword: メモの部分一致(None または空文字なら絞り込まない)
+    指定した条件はすべて AND で組み合わせる。
+    """
+    where, params = _build_where(start, end, category_ids, keyword)
     rows = conn.execute(
         f"""
         SELECT e.id, e.date, e.amount, e.category_id,
@@ -141,6 +176,72 @@ def list_expenses(
         params,
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+def summarize(
+    conn: sqlite3.Connection,
+    start: DateLike | None = None,
+    end: DateLike | None = None,
+    category_ids: Sequence[int] | None = None,
+    keyword: str | None = None,
+) -> dict:
+    """絞り込み条件に合う支出の {"total": 合計金額, "count": 件数} を返す。
+
+    条件は list_expenses と同じ。
+    """
+    where, params = _build_where(start, end, category_ids, keyword)
+    row = conn.execute(
+        f"SELECT COALESCE(SUM(e.amount), 0), COUNT(*) FROM expenses e {where}",
+        params,
+    ).fetchone()
+    return {"total": row[0], "count": row[1]}
+
+
+def sum_by_category(
+    conn: sqlite3.Connection,
+    start: DateLike | None = None,
+    end: DateLike | None = None,
+) -> list[tuple[str, int]]:
+    """カテゴリ別の合計を [(カテゴリ名, 合計金額), ...] で返す。金額の多い順。
+
+    支出のないカテゴリは含めない。
+    """
+    where, params = _build_where(start, end)
+    rows = conn.execute(
+        f"""
+        SELECT c.name, SUM(e.amount) AS total
+        FROM expenses e
+        JOIN categories c ON c.id = e.category_id
+        {where}
+        GROUP BY c.id
+        ORDER BY total DESC, c.id
+        """,
+        params,
+    ).fetchall()
+    return [(r[0], r[1]) for r in rows]
+
+
+def sum_by_month(
+    conn: sqlite3.Connection,
+    start: DateLike | None = None,
+    end: DateLike | None = None,
+) -> list[tuple[str, int]]:
+    """月別の合計を [('YYYY-MM', 合計金額), ...] で返す。古い月から順。
+
+    支出のない月は含めない。
+    """
+    where, params = _build_where(start, end)
+    rows = conn.execute(
+        f"""
+        SELECT substr(e.date, 1, 7) AS month, SUM(e.amount) AS total
+        FROM expenses e
+        {where}
+        GROUP BY month
+        ORDER BY month
+        """,
+        params,
+    ).fetchall()
+    return [(r[0], r[1]) for r in rows]
 
 
 def update_expense(

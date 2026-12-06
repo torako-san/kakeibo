@@ -1,0 +1,10 @@
+[theme]
+base = "light"
+primaryColor = "#4F46E5"
+backgroundColor = "#F5F6FA"
+secondaryBackgroundColor = "#EEF0F6"
+textColor = "#1F2937"
+borderColor = "#E3E6EE"
+font = "'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Noto Sans JP', 'Yu Gothic UI', Meiryo, sans-serif"
+baseRadius = "0.6rem"
+metricValueFontWeight = 700

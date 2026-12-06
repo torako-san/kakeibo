@@ -1,7 +1,293 @@
+"""kakeibo の画面。ロジックは kakeibo パッケージに置き、ここでは呼び出して表示するだけ。"""
+import hashlib
+import os
+import sys
+from contextlib import closing
+from datetime import date
+from pathlib import Path
 
+import altair as alt
+import pandas as pd
 import streamlit as st
 
-st.title("kakeibo")
+# src レイアウトのパッケージを `streamlit run app.py` から import できるようにする
+sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
+from kakeibo import analytics, db, period  # noqa: E402
 
-st.write("環境構築OK")
+DB_PATH = os.environ.get("KAKEIBO_DB_PATH", db.DEFAULT_DB_PATH)
 
+# ---- 見た目の設定(色・CSS はここにまとめる) ----
+
+# カテゴリの色。カテゴリ id 順に割り当てる(グラフと表で共通)
+CATEGORY_PALETTE = [
+    "#F08A5D",  # 食費
+    "#5DB7A5",  # 日用品
+    "#5B8DEF",  # 交通費
+    "#8E7CC3",  # 住居
+    "#F2C14E",  # 光熱費
+    "#4FB3D9",  # 通信費
+    "#E8708F",  # 娯楽
+    "#9CC25B",  # 衣服
+    "#D9675F",  # 医療
+    "#A0A6B1",  # その他
+]
+
+STYLE = """
+<style>
+.block-container { padding-top: 2.5rem; padding-bottom: 3rem; max-width: 1400px; }
+[data-testid="stMetric"],
+[class*="st-key-card-"] {
+    background: #FFFFFF;
+    border-radius: 14px;
+    box-shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 4px 14px rgba(16, 24, 40, .05);
+}
+[data-testid="stMetric"] { padding: 1rem 1.25rem; }
+[class*="st-key-card-"] { padding: 1.25rem 1.5rem; }
+[class*="st-key-month-nav"] [data-testid="stMarkdownContainer"] { margin-bottom: 0; }
+.month-label {
+    font-size: 1.35rem; font-weight: 700; min-width: 8.5rem; text-align: center;
+}
+.card-title { font-size: 1.05rem; font-weight: 700; margin: 0 0 .25rem; }
+</style>
+"""
+
+st.set_page_config(page_title="kakeibo", page_icon="💴", layout="wide")
+st.markdown(STYLE, unsafe_allow_html=True)
+
+
+def open_db():
+    """1回の処理ごとに接続を開いて閉じる(ダイアログ内からも使う)。"""
+    return closing(db.connect(DB_PATH))
+
+
+def yen(amount: int) -> str:
+    return f"¥{amount:,}"
+
+
+def go_month(n: int | None) -> None:
+    """月ナビのコールバック。n=None で今月に戻る。明細の期間も連動させる。"""
+    current = st.session_state.month
+    st.session_state.month = period.shift_month(date.today() if n is None else current, n or 0)
+    st.session_state.period = period.month_bounds(st.session_state.month)
+
+
+# ---- ダイアログ ----
+
+@st.dialog("支出を登録")
+def add_dialog(categories: dict[int, str]) -> None:
+    with st.form("add_form", border=False):
+        expense_date = st.date_input("日付", value=date.today(), key="expense_date")
+        amount = st.number_input(
+            "金額(円)", min_value=0, value=None, step=1, placeholder="例: 1200", key="amount"
+        )
+        category_id = st.selectbox(
+            "カテゴリ", options=list(categories), format_func=categories.get, key="category"
+        )
+        memo = st.text_input("メモ", placeholder="例: ランチ", key="memo")
+        submitted = st.form_submit_button("登録", type="primary", width="stretch")
+
+    if submitted:
+        try:
+            with open_db() as conn:
+                db.add_expense(conn, expense_date, amount, category_id, memo)
+        except ValueError as e:
+            st.error(f"登録できませんでした: {e}")
+        else:
+            st.session_state.flash = (
+                f"{expense_date:%m/%d} {categories[category_id]} {yen(amount)} を登録しました"
+            )
+            st.rerun()
+
+
+@st.dialog("明細を削除")
+def delete_dialog(expenses: list[dict], selected_ids: list[int]) -> None:
+    by_id = {e["id"]: e for e in expenses}
+    ids = st.multiselect(
+        "削除する明細",
+        options=list(by_id),
+        default=[i for i in selected_ids if i in by_id],
+        format_func=lambda i: (
+            f"{by_id[i]['date']}  {by_id[i]['category_name']}  "
+            f"{yen(by_id[i]['amount'])}  {by_id[i]['memo']}"
+        ),
+        placeholder="削除する明細を選んでください",
+        key="delete_ids",
+    )
+    st.warning("削除すると元に戻せません。よろしいですか?")
+    col_cancel, col_ok = st.columns(2)
+    if col_cancel.button("キャンセル", key="cancel_delete", width="stretch"):
+        st.rerun()
+    if col_ok.button("削除する", key="confirm_delete", type="primary", width="stretch"):
+        if not ids:
+            st.error("削除する明細を選んでください。")
+            return
+        with open_db() as conn:
+            deleted = sum(db.delete_expense(conn, i) for i in ids)
+        st.session_state.selected_ids -= set(ids)
+        st.session_state.flash = f"{deleted}件を削除しました"
+        st.rerun()
+
+
+# ---- 状態の初期化・データ取得 ----
+
+# 表で選択中の支出 ID。選択状態はここ1か所で管理する(表の行位置では持たない)
+if "selected_ids" not in st.session_state:
+    st.session_state.selected_ids = set()
+if "month" not in st.session_state:
+    st.session_state.month = period.shift_month(date.today(), 0)
+month: date = st.session_state.month
+month_start, month_end = period.month_bounds(month)
+prev_start, prev_end = period.month_bounds(period.shift_month(month, -1))
+
+with open_db() as conn:
+    db.init_db(conn)
+    categories = {c["id"]: c["name"] for c in db.list_categories(conn)}
+    current = db.summarize(conn, month_start, month_end)
+    previous = db.summarize(conn, prev_start, prev_end)
+    by_category = db.sum_by_category(conn, month_start, month_end)
+
+colors = {
+    name: CATEGORY_PALETTE[i % len(CATEGORY_PALETTE)]
+    for i, name in enumerate(categories.values())
+}
+
+if flash := st.session_state.pop("flash", None):
+    st.toast(flash, icon="✅")
+
+# ---- ヘッダー・月ナビ ----
+
+col_title, col_add = st.columns([4, 1], vertical_alignment="center")
+col_title.title("💴 kakeibo")
+if col_add.button("＋ 支出を登録", key="open_add", type="primary", width="stretch"):
+    add_dialog(categories)
+
+with st.container(horizontal=True, vertical_alignment="center", key="month-nav"):
+    st.button("◀", key="prev_month", on_click=go_month, args=(-1,), help="前月")
+    st.markdown(f"<div class='month-label'>{month.year}年{month.month}月</div>",
+                unsafe_allow_html=True)
+    st.button("▶", key="next_month", on_click=go_month, args=(1,), help="次月")
+    st.button("今月", key="this_month", on_click=go_month, args=(None,), type="tertiary",
+              disabled=month == period.shift_month(date.today(), 0))
+
+# ---- サマリーカード ----
+
+rate = analytics.change_rate(current["total"], previous["total"])
+col_total, col_count, col_rate = st.columns(3)
+col_total.metric("支出合計", yen(current["total"]), border=True, height="stretch")
+col_count.metric("件数", f"{current['count']}件", border=True, height="stretch")
+if rate is None:
+    col_rate.metric(
+        "前月比", "—", help="前月の支出がないため比較できません", border=True, height="stretch"
+    )
+else:
+    col_rate.metric(
+        "前月比", f"{rate:+.1%}",
+        delta=f"{current['total'] - previous['total']:+,}円", delta_color="inverse",
+        help=f"前月の支出合計: {yen(previous['total'])}", border=True, height="stretch",
+    )
+
+# ---- グラフ・明細 ----
+
+col_chart, col_table = st.columns([2, 3], gap="medium")
+
+with col_chart, st.container(key="card-chart"):
+    st.markdown("<p class='card-title'>カテゴリ別</p>", unsafe_allow_html=True)
+    if not by_category:
+        st.caption("この月の支出はまだありません。")
+    else:
+        chart_df = pd.DataFrame(by_category, columns=["カテゴリ", "金額"])
+        names = list(chart_df["カテゴリ"])
+        donut = (
+            alt.Chart(chart_df)
+            .mark_arc(innerRadius=78, outerRadius=128, cornerRadius=4, padAngle=0.012)
+            .encode(
+                theta=alt.Theta("金額:Q", stack=True),
+                order=alt.Order("金額:Q", sort="descending"),
+                color=alt.Color(
+                    "カテゴリ:N",
+                    scale=alt.Scale(domain=names, range=[colors[n] for n in names]),
+                    legend=alt.Legend(title=None, orient="bottom", columns=3),
+                ),
+                tooltip=["カテゴリ:N", alt.Tooltip("金額:Q", format=",", title="金額(円)")],
+            )
+        )
+        center = alt.Chart(pd.DataFrame({"t": [yen(current["total"])]})).mark_text(
+            fontSize=22, fontWeight="bold", color="#1F2937"
+        ).encode(text="t:N")
+        st.altair_chart(
+            (donut + center).properties(height=340, background="transparent"), width="stretch"
+        )
+
+with col_table, st.container(key="card-table"):
+    st.markdown("<p class='card-title'>明細</p>", unsafe_allow_html=True)
+
+    # 検索バー
+    if "period" not in st.session_state:
+        st.session_state.period = (month_start, month_end)
+    col_kw, col_cat, col_period = st.columns([3, 3, 3])
+    keyword = col_kw.text_input(
+        "キーワード", placeholder="メモを検索", icon=":material/search:", key="keyword"
+    )
+    category_ids = col_cat.multiselect(
+        "カテゴリ", options=list(categories), format_func=categories.get,
+        placeholder="すべて", key="filter_categories",
+    )
+    selected_period = col_period.date_input("期間", key="period")
+    start = selected_period[0] if len(selected_period) > 0 else None
+    end = selected_period[1] if len(selected_period) > 1 else None
+
+    filters = dict(start=start, end=end, category_ids=category_ids, keyword=keyword.strip())
+    with open_db() as conn:
+        expenses = db.list_expenses(conn, **filters)
+        found = db.summarize(conn, **filters)
+
+    table_df = pd.DataFrame(
+        {
+            "日付": pd.to_datetime([e["date"] for e in expenses]),
+            "カテゴリ": [[e["category_name"]] for e in expenses],
+            "メモ": [e["memo"] for e in expenses],
+            "金額": pd.Series([e["amount"] for e in expenses], dtype="int64"),
+        }
+    )
+    # st.dataframe の選択状態は「行の位置」で保存されるため、表示行が変わると
+    # 別の支出に選択がずれる。そこで:
+    # - 表示されていない ID(削除済み・絞り込みや月切替で非表示)は選択から外す
+    # - 表の key を表示中の ID 列から作り、表示行が変わったら位置ベースの状態を捨てて
+    #   selected_ids(ID)から選択を作り直す
+    visible_ids = [e["id"] for e in expenses]
+    st.session_state.selected_ids &= set(visible_ids)
+    ids_digest = hashlib.sha1(",".join(map(str, visible_ids)).encode()).hexdigest()[:16]
+    default_rows = [i for i, eid in enumerate(visible_ids) if eid in st.session_state.selected_ids]
+    event = st.dataframe(
+        table_df,
+        hide_index=True,
+        width="stretch",
+        height=380,
+        key=f"table_{ids_digest}",
+        on_select="rerun",
+        selection_mode="multi-row",
+        selection_default={"selection": {"rows": default_rows}},
+        column_config={
+            "日付": st.column_config.DateColumn(format="YYYY/MM/DD", width=110),
+            "カテゴリ": st.column_config.MultiselectColumn(
+                options=list(colors), color=list(colors.values()), width="small"
+            ),
+            "メモ": st.column_config.TextColumn(),
+            "金額": st.column_config.NumberColumn(format="yen", width=100),
+        },
+    )
+    st.session_state.selected_ids = {
+        visible_ids[i] for i in event.selection.rows if i < len(visible_ids)
+    }
+    selected_ids = [eid for eid in visible_ids if eid in st.session_state.selected_ids]
+
+    col_info, col_delete = st.columns([3, 1], vertical_alignment="center")
+    col_info.caption(
+        f"{found['count']}件 / 合計 {yen(found['total'])}"
+        + ("" if expenses else " ― 条件に合う明細はありません")
+        + ("" if not expenses or selected_ids else " ― 行を選択して削除できます")
+    )
+    delete_label = f"選択した{len(selected_ids)}件を削除" if selected_ids else "削除…"
+    if col_delete.button(delete_label, key="open_delete", icon=":material/delete:",
+                         width="stretch", disabled=not expenses):
+        delete_dialog(expenses, selected_ids)
