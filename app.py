@@ -12,7 +12,7 @@ import streamlit as st
 
 # src レイアウトのパッケージを `streamlit run app.py` から import できるようにする
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
-from kakeibo import analytics, db, period  # noqa: E402
+from kakeibo import analytics, db, forms, money, period  # noqa: E402
 
 DB_PATH = os.environ.get("KAKEIBO_DB_PATH", db.DEFAULT_DB_PATH)
 
@@ -65,6 +65,17 @@ def yen(amount: int) -> str:
     return f"¥{amount:,}"
 
 
+def conversion_note(raw: str, amount: int) -> str:
+    """入力と正規化後の金額が見た目上ちがうとき、確認用の注記を返す。"""
+    entered = (raw or "").strip()
+    return "" if entered == str(amount) else f"(入力「{entered}」→ {yen(amount)} として保存)"
+
+
+def notify(message: str, kind: str = "success") -> None:
+    """ダイアログを閉じたあとの再実行で表示するメッセージを予約する。"""
+    st.session_state.flash = (kind, message)
+
+
 def go_month(n: int | None) -> None:
     """月ナビのコールバック。n=None で今月に戻る。明細の期間も連動させる。"""
     current = st.session_state.month
@@ -78,8 +89,10 @@ def go_month(n: int | None) -> None:
 def add_dialog(categories: dict[int, str]) -> None:
     with st.form("add_form", border=False):
         expense_date = st.date_input("日付", value=date.today(), key="expense_date")
-        amount = st.number_input(
-            "金額(円)", min_value=0, value=None, step=1, placeholder="例: 1200", key="amount"
+        # 数値入力欄(type="number")は、ブラウザが数値と認めない入力を空として扱い、
+        # 既定値で保存されてしまう。文字列で受け取り money.parse_amount で正規化する
+        amount_text = st.text_input(
+            "金額(円)", placeholder="例: 1200(全角・¥・カンマも可)", key="amount"
         )
         category_id = st.selectbox(
             "カテゴリ", options=list(categories), format_func=categories.get, key="category"
@@ -89,15 +102,54 @@ def add_dialog(categories: dict[int, str]) -> None:
 
     if submitted:
         try:
+            amount = money.parse_amount(amount_text)
             with open_db() as conn:
                 db.add_expense(conn, expense_date, amount, category_id, memo)
         except ValueError as e:
             st.error(f"登録できませんでした: {e}")
         else:
-            st.session_state.flash = (
+            notify(
                 f"{expense_date:%m/%d} {categories[category_id]} {yen(amount)} を登録しました"
+                + conversion_note(amount_text, amount)
             )
             st.rerun()
+
+
+@st.dialog("明細を編集", on_dismiss="rerun")
+def edit_dialog(expense: dict, categories: dict[int, str]) -> None:
+    # key に支出 ID を含め、別の支出を編集したときに入力値が引き継がれないようにする
+    eid = expense["id"]
+    values = forms.form_defaults(expense)
+    options = list(categories)
+    with st.form(f"edit_form_{eid}", border=False):
+        expense_date = st.date_input("日付", value=values["expense_date"], key=f"edit_date_{eid}")
+        amount_text = st.text_input(
+            "金額(円)", value=str(values["amount"]), key=f"edit_amount_{eid}",
+            placeholder="例: 1200(全角・¥・カンマも可)",
+        )
+        category_id = st.selectbox(
+            "カテゴリ", options=options, format_func=categories.get, key=f"edit_category_{eid}",
+            index=options.index(values["category_id"]) if values["category_id"] in options else 0,
+        )
+        memo = st.text_input("メモ", value=values["memo"], key=f"edit_memo_{eid}")
+        submitted = st.form_submit_button("保存", type="primary", width="stretch")
+
+    if submitted:
+        try:
+            amount = money.parse_amount(amount_text)
+            with open_db() as conn:
+                updated = db.update_expense(conn, eid, expense_date, amount, category_id, memo)
+        except ValueError as e:
+            st.error(f"保存できませんでした: {e}")
+            return
+        if updated:
+            notify(
+                f"{expense_date:%m/%d} {categories[category_id]} {yen(amount)} に更新しました"
+                + conversion_note(amount_text, amount)
+            )
+        else:
+            notify("この明細は既に削除されています。編集内容は保存されませんでした。", "error")
+        st.rerun()
 
 
 @st.dialog("明細を削除")
@@ -125,7 +177,7 @@ def delete_dialog(expenses: list[dict], selected_ids: list[int]) -> None:
         with open_db() as conn:
             deleted = sum(db.delete_expense(conn, i) for i in ids)
         st.session_state.selected_ids -= set(ids)
-        st.session_state.flash = f"{deleted}件を削除しました"
+        notify(f"{deleted}件を削除しました")
         st.rerun()
 
 
@@ -153,7 +205,11 @@ colors = {
 }
 
 if flash := st.session_state.pop("flash", None):
-    st.toast(flash, icon="✅")
+    kind, message = flash
+    if kind == "error":
+        st.error(message, icon=":material/error:")
+    else:
+        st.toast(message, icon="✅")
 
 # ---- ヘッダー・月ナビ ----
 
@@ -287,9 +343,12 @@ with col_table, st.container(key="card-table"):
         st.caption(
             f"{found['count']}件 / 合計 {yen(found['total'])}"
             + ("" if expenses else " ― 条件に合う明細はありません")
-            + ("" if not expenses or selected_ids else " ― 行を選択して削除できます"),
+            + ("" if not expenses or selected_ids else " ― 行を選択して編集・削除できます"),
             width="stretch",
         )
+        if st.button("編集", key="open_edit", icon=":material/edit:", width="content",
+                     disabled=len(selected_ids) != 1, help="1件だけ選択すると編集できます"):
+            edit_dialog(next(e for e in expenses if e["id"] == selected_ids[0]), categories)
         delete_label = f"削除({len(selected_ids)}件)" if selected_ids else "削除…"
         if st.button(delete_label, key="open_delete", icon=":material/delete:",
                      width="content", disabled=not expenses):

@@ -157,7 +157,7 @@ def open_add(at):
 def test_register_via_dialog(db_path):
     at = open_add(run_app())
     assert at.date_input(key="expense_date").value == date.today()
-    at.number_input(key="amount").set_value(1500)
+    at.text_input(key="amount").set_value("1500")
     at.selectbox(key="category").set_value(3)
     at.text_input(key="memo").set_value("バス")
     at.button(key=SUBMIT_ADD).click().run()
@@ -170,10 +170,10 @@ def test_register_via_dialog(db_path):
         assert "バス" in list(table(at)["メモ"])
 
 
-@pytest.mark.parametrize("amount", [0, None])
+@pytest.mark.parametrize("amount", ["0", ""])
 def test_register_invalid_amount_shows_error(db_path, amount):
     at = open_add(run_app())
-    at.number_input(key="amount").set_value(amount)
+    at.text_input(key="amount").set_value(amount)
     at.button(key=SUBMIT_ADD).click().run()
 
     assert not at.exception
@@ -272,7 +272,7 @@ def test_register_keeps_selection_on_same_expense(seed, db_path):
     at = run_with_selection([ids["ランチ"]])
     at.button(key="open_add").click().run()
     at.date_input(key="expense_date").set_value(THIS_MONTH)  # 表の位置がずれる日付で登録
-    at.number_input(key="amount").set_value(700)
+    at.text_input(key="amount").set_value("700")
     at.text_input(key="memo").set_value("追加")
     at.button(key=SUBMIT_ADD).click().run()
 
@@ -306,3 +306,205 @@ def test_month_change_clears_selection_of_hidden_rows(seed, db_path):
     assert at.multiselect(key="delete_ids").value == []
     at.button(key="confirm_delete").click().run()
     assert len(stored(db_path)) == 4
+
+
+# ---- 編集 ----
+
+def edit_keys(expense_id):
+    return {
+        "date": f"edit_date_{expense_id}",
+        "amount": f"edit_amount_{expense_id}",
+        "category": f"edit_category_{expense_id}",
+        "memo": f"edit_memo_{expense_id}",
+        "submit": f"FormSubmitter:edit_form_{expense_id}-保存",
+    }
+
+
+def open_edit(at):
+    at.button(key="open_edit").click().run()
+    assert not at.exception
+    return at
+
+
+def stored_by_id(db_path, expense_id):
+    return next((r for r in stored(db_path) if r["id"] == expense_id), None)
+
+
+@pytest.mark.parametrize("memos, enabled", [([], False), (["電車"], True), (["電車", "ランチ"], False)])
+def test_edit_button_enabled_only_for_single_selection(seed, db_path, memos, enabled):
+    ids = ids_by_memo(db_path)
+    at = run_with_selection([ids[m] for m in memos])
+    assert at.button(key="open_edit").disabled is (not enabled)
+
+
+def test_edit_dialog_has_current_values(seed, db_path):
+    target = ids_by_memo(db_path)["電車"]
+    k = edit_keys(target)
+    at = open_edit(run_with_selection([target]))
+    assert at.date_input(key=k["date"]).value == THIS_MONTH.replace(day=2)
+    assert at.text_input(key=k["amount"]).value == "500"
+    assert at.selectbox(key=k["category"]).value == 3
+    assert at.text_input(key=k["memo"]).value == "電車"
+
+
+def test_edit_saves_and_closes(seed, db_path):
+    target = ids_by_memo(db_path)["電車"]
+    k = edit_keys(target)
+    at = open_edit(run_with_selection([target]))
+    at.text_input(key=k["amount"]).set_value("650")
+    at.selectbox(key=k["category"]).set_value(1)
+    at.text_input(key=k["memo"]).set_value("バス")
+    at.button(key=k["submit"]).click().run()
+
+    assert not at.exception
+    row = stored_by_id(db_path, target)
+    assert (row["amount"], row["category_name"], row["memo"]) == (650, "食費", "バス")
+    assert any("更新しました" in t.value for t in at.toast)
+    assert "バス" in list(table(at)["メモ"])
+    # ダイアログは閉じている
+    assert k["amount"] not in [w.key for w in at.text_input]
+    # 表示されたままなので選択も同じ支出に残る
+    assert at.session_state["selected_ids"] == {target}
+
+
+def test_edit_non_positive_amount_shows_error_and_keeps_dialog(seed, db_path):
+    target = ids_by_memo(db_path)["電車"]
+    k = edit_keys(target)
+    at = open_edit(run_with_selection([target]))
+    at.text_input(key=k["amount"]).set_value("0")
+    at.button(key=k["submit"]).click().run()
+
+    assert not at.exception
+    assert any("金額" in e.value for e in at.error)
+    assert stored_by_id(db_path, target)["amount"] == 500
+    # ダイアログは開いたまま
+    assert k["amount"] in [w.key for w in at.text_input]
+
+
+def test_edit_unknown_category_shows_error_and_keeps_dialog(seed, db_path):
+    """ダイアログを開いたあとでカテゴリが消えた場合。"""
+    target = ids_by_memo(db_path)["電車"]
+    k = edit_keys(target)
+    at = open_edit(run_with_selection([target]))
+    at.selectbox(key=k["category"]).set_value(9)  # 医療(未使用)
+    conn = db.connect(db_path)
+    with conn:
+        conn.execute("DELETE FROM categories WHERE id = ?", (9,))
+    conn.close()
+    at.button(key=k["submit"]).click().run()
+
+    assert not at.exception
+    assert any("カテゴリ" in e.value for e in at.error)
+    assert stored_by_id(db_path, target)["category_id"] == 3
+    assert k["amount"] in [w.key for w in at.text_input]
+
+
+def test_edit_already_deleted_shows_error_and_closes(seed, db_path):
+    target = ids_by_memo(db_path)["電車"]
+    k = edit_keys(target)
+    at = open_edit(run_with_selection([target]))
+    conn = db.connect(db_path)
+    db.delete_expense(conn, target)  # 別の操作で先に削除された
+    conn.close()
+    at.text_input(key=k["memo"]).set_value("変更")
+    at.button(key=k["submit"]).click().run()
+
+    assert not at.exception
+    assert any("既に削除" in e.value for e in at.error)
+    assert k["amount"] not in [w.key for w in at.text_input]  # 閉じている
+    assert at.session_state["selected_ids"] == set()
+    assert "変更" not in [r["memo"] for r in stored(db_path)]
+
+
+def test_edit_moving_out_of_view_drops_selection(seed, db_path):
+    target = ids_by_memo(db_path)["電車"]
+    k = edit_keys(target)
+    at = open_edit(run_with_selection([target]))
+    at.date_input(key=k["date"]).set_value(LAST_MONTH)  # 表示中の期間(当月)の外へ
+    at.button(key=k["submit"]).click().run()
+
+    assert not at.exception
+    assert stored_by_id(db_path, target)["date"] == LAST_MONTH.isoformat()
+    assert "電車" not in list(table(at)["メモ"])
+    assert at.session_state["selected_ids"] == set()
+    assert at.button(key="open_edit").disabled
+
+
+# ---- 金額の入力(全角・記号の正規化) ----
+# 不具合: 金額欄が数値入力(<input type="number">)で、ブラウザが数値と認めない入力は
+# 値が空として扱われ、編集では元の金額のまま保存されていた。
+# 入力された文字列をそのまま受け取り、kakeibo.money.parse_amount で正規化する。
+
+def dialog_open(at, key):
+    return key in [w.key for w in at.text_input]
+
+
+@pytest.mark.parametrize("raw", ["１２３４", "¥1,234円", "１，２３４円", "  1、234 "])
+def test_register_normalizes_amount(db_path, raw):
+    at = open_add(run_app())
+    at.text_input(key="amount").set_value(raw)
+    at.button(key=SUBMIT_ADD).click().run()
+
+    assert not at.exception
+    assert [r["amount"] for r in stored(db_path)] == [1234]
+    toast = " ".join(t.value for t in at.toast)
+    assert "¥1,234" in toast
+    assert f"「{raw.strip()}」→ ¥1,234" in toast  # 正規化後の値を確認表示
+
+
+def test_register_plain_amount_has_no_conversion_note(db_path):
+    at = open_add(run_app())
+    at.text_input(key="amount").set_value("1234")
+    at.button(key=SUBMIT_ADD).click().run()
+    assert "→" not in " ".join(t.value for t in at.toast)
+
+
+@pytest.mark.parametrize(
+    "raw, reason",
+    [("", "入力"), ("abc", "数字"), ("1.5", "小数"), ("0", "1円以上"),
+     ("ー100", "マイナス"), ("−100", "マイナス")],
+)
+def test_register_invalid_amount_text_shows_reason(db_path, raw, reason):
+    at = open_add(run_app())
+    at.text_input(key="amount").set_value(raw)
+    at.button(key=SUBMIT_ADD).click().run()
+
+    assert not at.exception
+    assert len(at.error) == 1 and reason in at.error[0].value
+    assert stored(db_path) == []
+    assert dialog_open(at, "amount")
+
+
+@pytest.mark.parametrize("raw", ["１２３４", "¥1,234円"])
+def test_edit_saves_normalized_amount_not_original(seed, db_path, raw):
+    """不具合の再現: 元の金額(500)ではなく、入力した金額で保存されること。"""
+    target = ids_by_memo(db_path)["電車"]
+    k = edit_keys(target)
+    at = open_edit(run_with_selection([target]))
+    at.text_input(key=k["amount"]).set_value(raw)
+    at.button(key=k["submit"]).click().run()
+
+    assert not at.exception
+    assert stored_by_id(db_path, target)["amount"] == 1234
+    toast = " ".join(t.value for t in at.toast)
+    assert "¥1,234 に更新しました" in toast
+    assert f"「{raw}」→ ¥1,234" in toast
+
+
+@pytest.mark.parametrize(
+    "raw, reason",
+    [("", "入力"), ("五百", "数字"), ("500.5", "小数"), ("０", "1円以上"),
+     ("－５００", "マイナス"), ("ー500", "マイナス")],
+)
+def test_edit_invalid_amount_text_keeps_original_and_dialog(seed, db_path, raw, reason):
+    target = ids_by_memo(db_path)["電車"]
+    k = edit_keys(target)
+    at = open_edit(run_with_selection([target]))
+    at.text_input(key=k["amount"]).set_value(raw)
+    at.button(key=k["submit"]).click().run()
+
+    assert not at.exception
+    assert len(at.error) == 1 and reason in at.error[0].value
+    assert stored_by_id(db_path, target)["amount"] == 500  # 保存されていない
+    assert not at.toast  # 「更新しました」は出ない
+    assert dialog_open(at, k["amount"])
