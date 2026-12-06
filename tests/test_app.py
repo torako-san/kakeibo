@@ -240,7 +240,7 @@ def test_selection_is_reflected_in_table_and_delete_dialog(seed, db_path):
     ids = ids_by_memo(db_path)
     at = run_with_selection([ids["電車"]])
     assert at.session_state["selected_ids"] == {ids["電車"]}
-    assert at.button(key="open_delete").label == "選択した1件を削除"
+    assert at.button(key="open_delete").label == "削除(1件)"
     at.button(key="open_delete").click().run()
     assert at.multiselect(key="delete_ids").value == [ids["電車"]]
 

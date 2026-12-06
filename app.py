@@ -47,6 +47,7 @@ STYLE = """
 .month-label {
     font-size: 1.35rem; font-weight: 700; min-width: 8.5rem; text-align: center;
 }
+.st-key-table-footer button p { white-space: nowrap; }
 .card-title { font-size: 1.05rem; font-weight: 700; margin: 0 0 .25rem; }
 </style>
 """
@@ -281,13 +282,15 @@ with col_table, st.container(key="card-table"):
     }
     selected_ids = [eid for eid in visible_ids if eid in st.session_state.selected_ids]
 
-    col_info, col_delete = st.columns([3, 1], vertical_alignment="center")
-    col_info.caption(
-        f"{found['count']}件 / 合計 {yen(found['total'])}"
-        + ("" if expenses else " ― 条件に合う明細はありません")
-        + ("" if not expenses or selected_ids else " ― 行を選択して削除できます")
-    )
-    delete_label = f"選択した{len(selected_ids)}件を削除" if selected_ids else "削除…"
-    if col_delete.button(delete_label, key="open_delete", icon=":material/delete:",
-                         width="stretch", disabled=not expenses):
-        delete_dialog(expenses, selected_ids)
+    # 横並びのコンテナ。ボタンは文字幅ぶん確保し、入りきらない幅では次の行へ折り返す
+    with st.container(horizontal=True, vertical_alignment="center", key="table-footer"):
+        st.caption(
+            f"{found['count']}件 / 合計 {yen(found['total'])}"
+            + ("" if expenses else " ― 条件に合う明細はありません")
+            + ("" if not expenses or selected_ids else " ― 行を選択して削除できます"),
+            width="stretch",
+        )
+        delete_label = f"削除({len(selected_ids)}件)" if selected_ids else "削除…"
+        if st.button(delete_label, key="open_delete", icon=":material/delete:",
+                     width="content", disabled=not expenses):
+            delete_dialog(expenses, selected_ids)
