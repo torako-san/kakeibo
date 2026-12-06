@@ -258,13 +258,15 @@ def test_deleting_selected_row_does_not_select_next_row(seed, db_path):
     assert at.session_state["selected_ids"] == set()
 
 
-def test_deleting_other_row_keeps_selection_on_same_expense(seed, db_path):
+def test_deleting_other_row_clears_selection(seed, db_path):
+    # 仕様変更(段階6の修正): 削除後は、削除しなかった行も含めてすべて未選択に戻す。
+    # 以前は「選択は同じ支出に付いたまま」を確認していた
     ids = ids_by_memo(db_path)
     # 表は日付の新しい順: 映画 Lunch, 電車, ランチ。先頭を消すと位置が1つずつずれる
     at = run_with_selection([ids["電車"], ids["ランチ"]])
     delete_via_dialog(at, [ids["映画 Lunch"]])
 
-    assert at.session_state["selected_ids"] == {ids["電車"], ids["ランチ"]}
+    assert at.session_state["selected_ids"] == set()
     assert list(table(at)["メモ"]) == ["電車", "ランチ"]
 
 
@@ -824,3 +826,188 @@ def test_import_db_failure_rolls_back(seed, db_path):
     assert not at.exception
     assert any("取り込めませんでした" in e.value for e in at.error)
     assert len(stored(db_path)) == 4  # 1件目も入っていない
+
+
+# ---- 削除・一括操作のあとの選択リセット ----
+# st.dataframe のブラウザ側のチェック操作は AppTest では再現できない(行を選択する API がない)。
+# そのため、サーバー側の selected_ids、表のウィジェット id(key を含む)、
+# ブラウザに復元させる選択(selection_default)を確認する。
+
+def table_widget_id(at):
+    return at.dataframe[0].proto.id
+
+
+def table_default_rows(at):
+    import json
+
+    return json.loads(at.dataframe[0].proto.selection_default)["selection"]["rows"]
+
+
+def test_delete_clears_selection_of_rows_not_deleted(seed, db_path):
+    """3行選択 → ダイアログで1行だけ削除 → 残りの2行も未選択に戻る。"""
+    ids = ids_by_memo(db_path)
+    at = run_with_selection([ids["映画 Lunch"], ids["電車"], ids["ランチ"]])
+    assert sorted(table_default_rows(at)) == [0, 1, 2]
+    delete_via_dialog(at, [ids["映画 Lunch"]])
+
+    assert at.session_state["selected_ids"] == set()
+    assert table_default_rows(at) == []
+    assert at.button(key="open_delete").label == "削除…"
+    assert at.button(key="open_edit").disabled
+
+
+def test_delete_all_rows_clears_selection(seed, db_path):
+    ids = ids_by_memo(db_path)
+    targets = [ids["映画 Lunch"], ids["電車"], ids["ランチ"]]
+    at = run_with_selection(targets)
+    delete_via_dialog(at, targets)
+    assert at.session_state["selected_ids"] == set()
+    assert len(table(at)) == 0
+
+
+def test_import_resets_selection_and_table_widget(seed, db_path):
+    """表示中の行が変わらない一括操作でも、選択と表の状態をリセットする。"""
+    ids = ids_by_memo(db_path)
+    at = run_with_selection([ids["電車"]])
+    before = table_widget_id(at)
+    # 当月の表示に出ない日付(前々月)の行を取り込む → 表示中の行は変わらない
+    old = period.shift_month(THIS_MONTH, -2).isoformat()
+    upload(open_import(at), f"日付,金額,カテゴリ,メモ\n{old},100,食費,古い支出\n")
+    at.button(key="confirm_import").click().run()
+    assert not at.exception
+
+    assert list(table(at)["メモ"]) == ["映画 Lunch", "電車", "ランチ"]
+    assert at.session_state["selected_ids"] == set()
+    assert table_widget_id(at) != before
+    assert table_default_rows(at) == []
+
+
+def test_delete_cancel_keeps_selection(seed, db_path):
+    """キャンセルは削除ではないので、選択はそのまま。"""
+    ids = ids_by_memo(db_path)
+    at = run_with_selection([ids["電車"], ids["ランチ"]])
+    before = table_widget_id(at)
+    at.button(key="open_delete").click().run()
+    at.button(key="cancel_delete").click().run()
+    assert at.session_state["selected_ids"] == {ids["電車"], ids["ランチ"]}
+    assert table_widget_id(at) == before
+
+
+# ---- 複数削除の再発防止 ----
+# 当月に5件。表は日付の新しい順なので、位置 0〜4 = E, D, C, B, A。
+# カテゴリ id: 1=食費, 3=交通費, 7=娯楽
+
+@pytest.fixture
+def five(db_path):
+    conn = db.connect(db_path)
+    db.init_db(conn)
+    for day, memo, cid in [(1, "A", 3), (2, "B", 7), (3, "C", 1), (4, "D", 3), (5, "E", 1)]:
+        db.add_expense(conn, THIS_MONTH.replace(day=day), 100 * day, cid, memo)
+    conn.close()
+    return ids_by_memo(db_path)
+
+
+def assert_nothing_selected(at):
+    assert at.session_state["selected_ids"] == set()
+    assert table_default_rows(at) == []          # ブラウザに復元させる選択もない
+    assert at.button(key="open_delete").label == "削除…"
+    assert at.button(key="open_edit").disabled
+
+
+def test_multi_delete_consecutive_rows_clears_selection(five, db_path):
+    targets = [five["D"], five["C"], five["B"]]  # 位置 1〜3(連続)
+    at = run_with_selection(targets)
+    assert table_default_rows(at) == [1, 2, 3]
+    delete_via_dialog(at, targets)
+
+    assert list(table(at)["メモ"]) == ["E", "A"]
+    assert_nothing_selected(at)
+
+
+def test_multi_delete_separated_rows_leaves_no_row_selected(five, db_path):
+    targets = [five["E"], five["B"]]  # 位置 0 と 3(離れている)
+    at = run_with_selection(targets)
+    assert table_default_rows(at) == [0, 3]
+    delete_via_dialog(at, targets)
+
+    assert list(table(at)["メモ"]) == ["D", "C", "A"]
+    assert_nothing_selected(at)
+    # 削除前に位置 0・3 にあった行が、繰り上がってきた別の行に引き継がれていない
+    assert not (at.session_state["selected_ids"] & {five["D"], five["A"]})
+
+
+def test_multi_delete_all_rows(five, db_path):
+    targets = list(five.values())
+    at = run_with_selection(targets)
+    assert table_default_rows(at) == [0, 1, 2, 3, 4]
+    delete_via_dialog(at, targets)
+
+    assert not at.exception
+    assert len(table(at)) == 0
+    assert stored(db_path) == []
+    assert at.session_state["selected_ids"] == set()
+    assert table_default_rows(at) == []
+    assert any("条件に合う明細はありません" in c.value for c in at.caption)
+
+
+def test_multi_delete_advances_table_reset_counter(five, db_path):
+    targets = [five["D"], five["B"]]
+    at = run_with_selection(targets)
+    generation = at.session_state["table_generation"]
+    widget_before = table_widget_id(at)
+    assert f"table_{generation}_" in widget_before
+
+    delete_via_dialog(at, targets)
+
+    assert at.session_state["table_generation"] == generation + 1
+    assert f"table_{generation + 1}_" in table_widget_id(at)
+    assert table_widget_id(at) != widget_before
+
+
+def test_delete_dialog_excludes_rows_hidden_by_filter(five, db_path):
+    at = run_with_selection([five["E"], five["D"], five["A"]])
+    at.multiselect(key="filter_categories").set_value([1]).run()  # 食費だけ: E, C が表示
+    assert list(table(at)["メモ"]) == ["E", "C"]
+    assert at.session_state["selected_ids"] == {five["E"]}  # 隠れた D, A は選択から外れる
+
+    at.button(key="open_delete").click().run()
+    dialog_select = at.multiselect(key="delete_ids")
+    assert dialog_select.value == [five["E"]]
+    assert not any(memo in option for option in dialog_select.options for memo in ("  D", "  A"))
+    at.button(key="confirm_delete").click().run()
+
+    remaining = [r["memo"] for r in stored(db_path)]
+    assert "E" not in remaining
+    assert {"D", "A"} <= set(remaining)  # 隠れていた行は削除されない
+
+
+def test_deleted_ids_do_not_come_back_after_register_and_edit(five, db_path):
+    deleted = {five["D"], five["C"]}
+    at = run_with_selection(list(deleted))
+    delete_via_dialog(at, list(deleted))
+    assert at.session_state["selected_ids"] == set()
+
+    # 古い選択が紛れ込んだ状態を作っても(削除済み ID + E)、登録後には削除済み ID は残らない。
+    # AppTest では表の行を選択できないので、selected_ids に直接入れる。表の key が変わらない
+    # 再実行では表自身の状態(未選択)で上書きされるため、表示行が変わる「登録」の直前に入れる
+    at.button(key="open_add").click().run()
+    at.date_input(key="expense_date").set_value(THIS_MONTH.replace(day=6))
+    at.text_input(key="amount").set_value("600")
+    at.text_input(key="memo").set_value("F")
+    at.session_state["selected_ids"] = deleted | {five["E"]}
+    at.button(key=SUBMIT_ADD).click().run()
+    assert not at.exception
+    assert "F" in list(table(at)["メモ"])
+    assert at.session_state["selected_ids"] == {five["E"]}
+    assert not (at.session_state["selected_ids"] & deleted)
+
+    # 続けて編集しても、削除済み ID は戻らない
+    k = edit_keys(five["E"])
+    at.button(key="open_edit").click().run()
+    at.text_input(key=k["memo"]).set_value("E2")
+    at.button(key=k["submit"]).click().run()
+    assert not at.exception
+    assert "E2" in list(table(at)["メモ"])
+    assert at.session_state["selected_ids"] == {five["E"]}
+    assert not (at.session_state["selected_ids"] & deleted)
+    assert not ({r["id"] for r in stored(db_path)} & deleted)

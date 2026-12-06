@@ -1,5 +1,4 @@
 """kakeibo の画面。ロジックは kakeibo パッケージに置き、ここでは呼び出して表示するだけ。"""
-import hashlib
 import html
 import os
 import sqlite3
@@ -14,7 +13,7 @@ import streamlit as st
 
 # src レイアウトのパッケージを `streamlit run app.py` から import できるようにする
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
-from kakeibo import analytics, budget, csv_io, db, forms, money, period  # noqa: E402
+from kakeibo import analytics, budget, csv_io, db, forms, money, period, selection  # noqa: E402
 
 DB_PATH = os.environ.get("KAKEIBO_DB_PATH", db.DEFAULT_DB_PATH)
 
@@ -115,6 +114,13 @@ def conversion_note(raw: str, amount: int) -> str:
 def notify(message: str, kind: str = "success") -> None:
     """ダイアログを閉じたあとの再実行で表示するメッセージを予約する。"""
     st.session_state.flash = (kind, message)
+
+
+def reset_table_selection() -> None:
+    """削除・一括操作のあと: すべて未選択に戻し、表のウィジェットの状態も作り直させる。"""
+    st.session_state.selected_ids, st.session_state.table_generation = selection.reset(
+        st.session_state.get("table_generation", 0)
+    )
 
 
 def go_month(n: int | None) -> None:
@@ -319,6 +325,7 @@ def import_dialog(categories: dict[int, str]) -> None:
         except (ValueError, sqlite3.Error):
             st.error("取り込めませんでした。データベースへの書き込みに失敗したため、何も取り込んでいません。")
             return
+        reset_table_selection()
         skipped = len(plan.rows) - added
         notify(f"{added}件を取り込みました" + (f"(重複 {skipped}件は取り込んでいません)" if skipped else ""))
         st.rerun()
@@ -348,7 +355,7 @@ def delete_dialog(expenses: list[dict], selected_ids: list[int]) -> None:
             return
         with open_db() as conn:
             deleted = sum(db.delete_expense(conn, i) for i in ids)
-        st.session_state.selected_ids -= set(ids)
+        reset_table_selection()
         notify(f"{deleted}件を削除しました")
         st.rerun()
 
@@ -358,6 +365,8 @@ def delete_dialog(expenses: list[dict], selected_ids: list[int]) -> None:
 # 表で選択中の支出 ID。選択状態はここ1か所で管理する(表の行位置では持たない)
 if "selected_ids" not in st.session_state:
     st.session_state.selected_ids = set()
+if "table_generation" not in st.session_state:
+    st.session_state.table_generation = 0
 if "month" not in st.session_state:
     st.session_state.month = period.shift_month(date.today(), 0)
 month: date = st.session_state.month
@@ -504,24 +513,21 @@ with col_table, st.container(key="card-table"):
             "金額": pd.Series([e["amount"] for e in expenses], dtype="int64"),
         }
     )
-    # st.dataframe の選択状態は「行の位置」で保存されるため、表示行が変わると
-    # 別の支出に選択がずれる。そこで:
-    # - 表示されていない ID(削除済み・絞り込みや月切替で非表示)は選択から外す
-    # - 表の key を表示中の ID 列から作り、表示行が変わったら位置ベースの状態を捨てて
-    #   selected_ids(ID)から選択を作り直す
+    # 選択は支出 ID(selected_ids)で持ち、表の位置ベースの状態は key で作り直す
+    # (詳しくは kakeibo.selection)
     visible_ids = [e["id"] for e in expenses]
-    st.session_state.selected_ids &= set(visible_ids)
-    ids_digest = hashlib.sha1(",".join(map(str, visible_ids)).encode()).hexdigest()[:16]
-    default_rows = [i for i, eid in enumerate(visible_ids) if eid in st.session_state.selected_ids]
+    st.session_state.selected_ids = selection.prune(st.session_state.selected_ids, visible_ids)
     event = st.dataframe(
         table_df,
         hide_index=True,
         width="stretch",
         height=380,
-        key=f"table_{ids_digest}",
+        key=selection.table_key(visible_ids, st.session_state.table_generation),
         on_select="rerun",
         selection_mode="multi-row",
-        selection_default={"selection": {"rows": default_rows}},
+        selection_default={
+            "selection": {"rows": selection.default_rows(st.session_state.selected_ids, visible_ids)}
+        },
         column_config={
             "日付": st.column_config.DateColumn(format="YYYY/MM/DD", width=110),
             "カテゴリ": st.column_config.MultiselectColumn(
@@ -531,9 +537,7 @@ with col_table, st.container(key="card-table"):
             "金額": st.column_config.NumberColumn(format="yen", width=100),
         },
     )
-    st.session_state.selected_ids = {
-        visible_ids[i] for i in event.selection.rows if i < len(visible_ids)
-    }
+    st.session_state.selected_ids = selection.ids_from_rows(visible_ids, event.selection.rows)
     selected_ids = [eid for eid in visible_ids if eid in st.session_state.selected_ids]
 
     # 横並びのコンテナ。ボタンは文字幅ぶん確保し、入りきらない幅では次の行へ折り返す
