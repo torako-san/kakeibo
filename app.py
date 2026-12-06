@@ -33,6 +33,9 @@ CATEGORY_PALETTE = [
     "#A0A6B1",  # その他
 ]
 
+# 月別推移の期間: キー → (表示名, 月数。None は全期間)
+TREND_RANGES = {"6": ("6か月", 6), "12": ("12か月", 12), "all": ("全期間", None)}
+
 STYLE = """
 <style>
 .block-container { padding-top: 2.5rem; padding-bottom: 3rem; max-width: 1400px; }
@@ -443,7 +446,10 @@ if total_budget is not None:
 col_chart, col_table = st.columns([2, 3], gap="medium")
 
 with col_chart, st.container(key="card-chart"):
-    st.markdown("<p class='card-title'>カテゴリ別</p>", unsafe_allow_html=True)
+    # 縦に長くならないよう、カテゴリ別と月別推移はタブで切り替える
+    tab_category, tab_trend = st.tabs(["カテゴリ別", "月別推移"])
+
+with tab_category:
     if not by_category:
         st.caption("この月の支出はまだありません。")
     else:
@@ -469,6 +475,52 @@ with col_chart, st.container(key="card-chart"):
         st.altair_chart(
             (donut + center).properties(height=340, background="transparent"), width="stretch"
         )
+
+with tab_trend:
+    trend_range = st.segmented_control(
+        "期間", options=list(TREND_RANGES), format_func=lambda k: TREND_RANGES[k][0],
+        default="6", required=True, key="trend_range", label_visibility="collapsed",
+    )
+    # カテゴリの絞り込み(明細の検索バー)は、この後で描画されるため session_state から読む
+    trend_categories = st.session_state.get("filter_categories") or []
+    with open_db() as conn:
+        monthly = db.sum_by_month_in_categories(conn, trend_categories)
+    trend = analytics.monthly_trend(monthly, TREND_RANGES[trend_range][1], date.today())
+    trend_df = pd.DataFrame({
+        "年月": [analytics.month_label(m) for m, _ in trend],
+        "金額": [total for _, total in trend],
+        "金額表示": [yen(total) for _, total in trend],
+        "表示中の月": [m == month for m, _ in trend],
+    })
+    bars = alt.Chart(trend_df).mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4).encode(
+        # 月の並びは明示する。sort=None(データ順)だと、期間を切り替えてグラフが更新されたときに
+        # 前の期間の並びが残り、月が時系列順にならないことがある
+        x=alt.X("年月:N", sort=list(trend_df["年月"]), title=None,
+                axis=alt.Axis(labelAngle=-40, labelOverlap=True)),
+        # 目盛りは「¥25,000」形式(既定のままだと「2.5e+4」になる)
+        y=alt.Y("金額:Q", title=None,
+                axis=alt.Axis(labelExpr="'¥' + format(datum.value, ',')", tickMinStep=1)),
+        # 月ナビで表示中の月を濃く
+        color=alt.condition("datum['表示中の月']", alt.value("#4F46E5"), alt.value("#A5B4FC")),
+        tooltip=[alt.Tooltip("年月:N", title="年月"), alt.Tooltip("金額表示:N", title="金額")],
+    )
+    notes = [
+        "カテゴリ: " + "・".join(categories[c] for c in trend_categories if c in categories)
+        if trend_categories else "すべてのカテゴリ"
+    ]
+    trend_chart = bars
+    if total_budget is not None and not trend_categories:
+        budget_df = pd.DataFrame({"予算": [total_budget], "予算表示": [yen(total_budget)]})
+        trend_chart = bars + alt.Chart(budget_df).mark_rule(
+            color="#E5484D", strokeDash=[6, 4], size=2
+        ).encode(y="予算:Q", tooltip=[alt.Tooltip("予算表示:N", title="全体予算")])
+        notes.append(f"赤い破線: 全体予算 {yen(total_budget)}")
+    elif total_budget is not None:
+        notes.append("カテゴリで絞り込み中のため、全体予算の線は表示していません")
+    st.altair_chart(
+        trend_chart.properties(height=320, background="transparent"), width="stretch"
+    )
+    st.caption(" / ".join(notes))
 
 with col_chart, st.container(key="card-budget"):
     with st.container(horizontal=True, vertical_alignment="center",

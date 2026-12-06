@@ -313,6 +313,31 @@ def delete_expense(conn: sqlite3.Connection, expense_id: int) -> bool:
     return cur.rowcount > 0
 
 
+def sum_by_month_in_categories(
+    conn: sqlite3.Connection,
+    category_ids: Sequence[int] | None,
+    start: DateLike | None = None,
+    end: DateLike | None = None,
+) -> list[tuple[str, int]]:
+    """指定カテゴリ(いずれか)の月別合計を [('YYYY-MM', 合計金額), ...] で古い月から返す。
+
+    category_ids が None または空なら、すべてのカテゴリ(sum_by_month と同じ結果)。
+    支出のない月は含めない。
+    """
+    where, params = _build_where(start, end, category_ids)
+    rows = conn.execute(
+        f"""
+        SELECT substr(e.date, 1, 7) AS month, SUM(e.amount) AS total
+        FROM expenses e
+        {where}
+        GROUP BY month
+        ORDER BY month
+        """,
+        params,
+    ).fetchall()
+    return [(r[0], r[1]) for r in rows]
+
+
 # ---- 予算 ----
 
 def list_category_budgets(conn: sqlite3.Connection) -> list[dict]:

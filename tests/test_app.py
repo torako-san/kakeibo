@@ -1011,3 +1011,95 @@ def test_deleted_ids_do_not_come_back_after_register_and_edit(five, db_path):
     assert at.session_state["selected_ids"] == {five["E"]}
     assert not (at.session_state["selected_ids"] & deleted)
     assert not ({r["id"] for r in stored(db_path)} & deleted)
+
+
+# ---- 月別推移 ----
+# seed: 当月 食費1000 / 交通費500 / 娯楽3000(計4500)、前月 食費2000
+
+def trend_chart(at):
+    """月別推移グラフ(棒と予算線)のデータを返す: (棒の DataFrame, 予算線の DataFrame or None)。"""
+    import json
+
+    from streamlit import dataframe_util
+
+    for chart in at.get("vega_lite_chart"):
+        frames = [dataframe_util.convert_arrow_bytes_to_pandas_df(d.data.data)
+                  for d in chart.proto.datasets]
+        bars = next((f for f in frames if "年月" in f.columns), None)
+        if bars is None:
+            continue
+        marks = [layer["mark"]["type"] if isinstance(layer["mark"], dict) else layer["mark"]
+                 for layer in json.loads(chart.proto.spec).get("layer", [])]
+        budget = next((f for f in frames if "予算" in f.columns), None)
+        assert ("rule" in marks) == (budget is not None)
+        return bars, budget
+    raise AssertionError("月別推移グラフが見つからない")
+
+
+def test_trend_tab_default_six_months(seed, db_path):
+    at = run_app()
+    assert [t.label for t in at.tabs] == ["カテゴリ別", "月別推移"]
+    assert at.segmented_control(key="trend_range").value == "6"
+
+    bars, budget = trend_chart(at)
+    expected_months = [period.shift_month(THIS_MONTH, i) for i in range(-5, 1)]
+    assert list(bars["年月"]) == [f"{m.year}年{m.month}月" for m in expected_months]
+    assert list(bars["金額"]) == [0, 0, 0, 0, 2000, 4500]   # 支出のない月は 0 円
+    assert list(bars["金額表示"])[-2:] == ["¥2,000", "¥4,500"]
+    assert budget is None
+
+
+def test_trend_range_switch(seed, db_path):
+    at = run_app()
+    at.segmented_control(key="trend_range").set_value("12").run()
+    assert len(trend_chart(at)[0]) == 12
+    at.segmented_control(key="trend_range").set_value("all").run()
+    bars, _ = trend_chart(at)
+    assert list(bars["年月"]) == [f"{LAST_MONTH.year}年{LAST_MONTH.month}月",
+                                  f"{THIS_MONTH.year}年{THIS_MONTH.month}月"]
+
+
+def test_trend_follows_category_filter(seed, db_path):
+    at = run_app()
+    at.multiselect(key="filter_categories").set_value([3]).run()  # 交通費
+    bars, _ = trend_chart(at)
+    assert list(bars["金額"])[-2:] == [0, 500]
+    at.multiselect(key="filter_categories").set_value([1, 3]).run()  # 食費 + 交通費
+    assert list(trend_chart(at)[0]["金額"])[-2:] == [2000, 1500]
+
+
+def test_trend_without_data(db_path):
+    at = run_app()
+    bars, _ = trend_chart(at)
+    assert len(bars) == 6 and list(bars["金額"]) == [0] * 6
+
+
+def test_trend_shows_total_budget_line(seed, db_path):
+    set_budgets(db_path, total=4000)
+    _, budget = trend_chart(run_app())
+    assert list(budget["予算"]) == [4000]
+    assert list(budget["予算表示"]) == ["¥4,000"]
+
+
+def test_trend_tooltip_has_month_and_yen(seed, db_path):
+    import json
+
+    at = run_app()
+    trend_chart(at)
+    # spec の JSON は日本語が \uXXXX でエスケープされているので、読み込んでから探す
+    specs = [json.loads(c.proto.spec) for c in at.get("vega_lite_chart")]
+    spec = next(sp for sp in specs if "年月" in json.dumps(sp, ensure_ascii=False))
+    bar_layer = spec["layer"][0] if "layer" in spec else spec  # 予算線がなければ単一のグラフ
+    tooltip = bar_layer["encoding"]["tooltip"]
+    assert [t["field"] for t in tooltip] == ["年月", "金額表示"]
+    assert [t["title"] for t in tooltip] == ["年月", "金額"]
+
+
+def test_trend_hides_total_budget_line_when_category_filtered(seed, db_path):
+    """カテゴリで絞った推移に全体予算の線を重ねると誤解を招くので出さない(注記で伝える)。"""
+    set_budgets(db_path, total=4000)
+    at = run_app()
+    at.multiselect(key="filter_categories").set_value([3]).run()
+    _, budget = trend_chart(at)
+    assert budget is None
+    assert any("全体予算の線は表示していません" in c.value for c in at.caption)
