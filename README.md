@@ -90,3 +90,6 @@ pip install -r requirements.txt
 streamlit run app.py   # http://localhost:8501
 pytest                 # テスト
 ```
+
+DB ファイルの場所は、環境変数 `KAKEIBO_DB` で変えられます(未指定なら `data/kakeibo.db`。
+以前の `KAKEIBO_DB_PATH` も使えます)。例: `KAKEIBO_DB=/tmp/test.db streamlit run app.py`

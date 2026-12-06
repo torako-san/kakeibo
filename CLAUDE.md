@@ -12,6 +12,20 @@
 - `tests/`: pytest。DBテストは一時ファイルかインメモリDBを使う
 - DBファイルは `data/kakeibo.db`(Gitに入れない)
 
+## 層の決まり
+- 呼び出しの向きは `app.py` / `src/kakeibo/ui/` → `src/kakeibo/services/` → `db.py`(と `db_ext.py`)の一方向。
+  下の層から上の層を呼ばない
+  - 画面(app.py・ui/)は、DB(db.py・sqlite3)を直接呼ばず、必ず services/ を通す
+  - 純粋関数のモジュール(money・budget・analytics・period・csv_io・selection)は、どの層からも使ってよい
+- `services/` と、それより下の層(src/kakeibo/ のうち ui/ 以外)は Streamlit を import しない
+  (tests/test_architecture.py で検証している)
+- 入出力は `schemas.py` の型(frozen の dataclass)で受け渡す。dict で受け渡さない
+- エラーは `errors.py` の例外で表す(ValidationError・NotFoundError・StorageError)。
+  db.py などの ValueError・sqlite3.Error は services/ で変換し、画面には errors.py の例外だけが届くようにする
+- 書き込み系のサービス関数は、1回の呼び出しを1つのトランザクションで完結させる
+- サービス関数を追加・変更したら、docs/services.md の表を更新する
+- DB 接続は `db_session.session()` で作る(DB のパスは環境変数 `KAKEIBO_DB`、未指定なら data/kakeibo.db)
+
 ## ルール
 - 金額は整数(円)で扱い、floatは使わない
 - SQLはプレースホルダを使う(文字列連結でSQLを組まない)
