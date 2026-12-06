@@ -660,3 +660,167 @@ def test_budget_dialog_db_failure_rolls_back_everything(seed, db_path):
     assert len(at.error) == 1 and "保存できませんでした" in at.error[0].value
     assert stored_budgets(db_path) == ({"食費": 30000}, 100000)
     assert "budget_total" in [w.key for w in at.text_input]  # 開いたまま
+
+
+# ---- CSV 入出力 ----
+# カテゴリ id: 1=食費, 3=交通費, 7=娯楽。seed: 当月 ランチ/電車/映画 Lunch、前月 先月のランチ
+
+def download_bytes(at, key):
+    """ダウンロードボタンが配信するファイルの中身を取り出す(AppTest のメモリ上のメディア保存先から)。"""
+    import gc
+
+    from streamlit.runtime.memory_media_file_storage import MemoryMediaFileStorage
+
+    button = at.download_button(key=key)
+    file_id = button.proto.url.rsplit("/", 1)[-1].split(".")[0]
+    for obj in gc.get_objects():
+        if isinstance(obj, MemoryMediaFileStorage):
+            try:
+                return obj.get_file(file_id).content
+            except Exception:
+                continue
+    raise AssertionError("ダウンロードファイルが見つからない")
+
+
+def csv_rows(data: bytes) -> list[list[str]]:
+    import csv
+    import io
+
+    assert data.startswith(b"\xef\xbb\xbf")
+    return list(csv.reader(io.StringIO(data.decode("utf-8-sig"))))
+
+
+def test_export_filtered_and_all(seed, db_path):
+    at = run_app()
+    at.text_input(key="keyword").set_value("lunch").run()  # 表示中: 映画 Lunch の1件
+
+    assert at.radio(key="export_scope").value == "filtered"
+    rows = csv_rows(download_bytes(at, "export_csv"))
+    assert rows[0] == ["日付", "金額", "カテゴリ", "メモ"]
+    assert [r[3] for r in rows[1:]] == ["映画 Lunch"]
+
+    at.radio(key="export_scope").set_value("all").run()
+    rows = csv_rows(download_bytes(at, "export_csv"))
+    # 全件は絞り込み・月に関係なく、日付の古い順
+    assert [r[3] for r in rows[1:]] == ["先月のランチ", "ランチ", "電車", "映画 Lunch"]
+    assert rows[1][0] == LAST_MONTH.isoformat() and rows[1][1] == "2000"
+
+
+def test_export_escapes_formula(db_path):
+    conn = db.connect(db_path)
+    db.init_db(conn)
+    db.add_expense(conn, THIS_MONTH, 100, 1, "=HYPERLINK(\"http://x\")")
+    conn.close()
+    rows = csv_rows(download_bytes(run_app(), "export_csv"))
+    assert rows[1][3] == "'=HYPERLINK(\"http://x\")"
+
+
+def open_import(at):
+    at.button(key="open_import").click().run()
+    assert not at.exception
+    return at
+
+
+def upload(at, text: str, encoding="utf-8-sig", name="import.csv"):
+    at.file_uploader(key="import_file").set_value((name, text.encode(encoding), "text/csv")).run()
+    assert not at.exception
+    return at
+
+
+def import_metric(at, label):
+    return next(m for m in at.metric if m.label == label).value
+
+
+VALID_CSV = (
+    "日付,金額,カテゴリ,メモ\n"
+    "2026/11/03,\"¥1,200\",食費,取り込み1\n"
+    "2026-11-04,３００,交通費,取り込み2\n"
+)
+
+
+def test_import_preview_and_commit(seed, db_path):
+    at = upload(open_import(run_app()), VALID_CSV)
+    assert import_metric(at, "取り込み予定") == "2件"
+    assert import_metric(at, "重複") == "0件"
+    assert import_metric(at, "エラー") == "0件"
+    assert len(stored(db_path)) == 4  # プレビューの段階では保存しない
+
+    assert not at.button(key="confirm_import").disabled
+    at.button(key="confirm_import").click().run()
+    assert not at.exception
+    added = {r["memo"]: r for r in stored(db_path) if r["memo"].startswith("取り込み")}
+    assert (added["取り込み1"]["date"], added["取り込み1"]["amount"]) == ("2026-11-03", 1200)
+    assert added["取り込み2"]["category_name"] == "交通費"
+    assert any("2件を取り込みました" in t.value for t in at.toast)
+
+
+def test_import_shift_jis(seed, db_path):
+    # Shift_JIS には半角の「¥」(U+00A5)がないため、全角の「￥」にしたデータで確認する
+    at = upload(open_import(run_app()), VALID_CSV.replace("¥", "\uffe5"), encoding="cp932")
+    assert import_metric(at, "取り込み予定") == "2件"
+    assert any("Shift_JIS" in c.value for c in at.caption)
+
+
+def test_import_with_error_rows_is_blocked(seed, db_path):
+    text = VALID_CSV + "2026/02/30,100,食費,\n2026-11-05,0,外食,\n"
+    at = upload(open_import(run_app()), text)
+    assert import_metric(at, "エラー") == "2件"
+    assert at.button(key="confirm_import").disabled
+    errors = next(d.value for d in at.dataframe if "行" in d.value.columns)
+    assert list(errors["行"]) == [4, 5]
+    assert "日付" in errors["内容"].iloc[0]
+    assert "金額" in errors["内容"].iloc[1] and "外食" in errors["内容"].iloc[1]
+    assert len(stored(db_path)) == 4
+
+
+def test_import_skips_duplicates_by_default(seed, db_path):
+    # 「ランチ」(当月1日・1000円・食費)は既存と同じ
+    text = f"日付,金額,カテゴリ,メモ\n{THIS_MONTH.isoformat()},1000,食費,ランチ\n2026-11-05,500,食費,新規\n"
+    at = upload(open_import(run_app()), text)
+    assert import_metric(at, "取り込み予定") == "1件"
+    assert import_metric(at, "重複") == "1件"
+    assert at.checkbox(key="import_include_dups").value is False
+    at.button(key="confirm_import").click().run()
+    assert [r["memo"] for r in stored(db_path)].count("ランチ") == 1
+    assert "新規" in [r["memo"] for r in stored(db_path)]
+    assert any("1件を取り込みました" in t.value and "重複" in t.value for t in at.toast)
+
+
+def test_import_can_include_duplicates(seed, db_path):
+    text = f"日付,金額,カテゴリ,メモ\n{THIS_MONTH.isoformat()},1000,食費,ランチ\n"
+    at = upload(open_import(run_app()), text)
+    at.checkbox(key="import_include_dups").check().run()
+    assert import_metric(at, "取り込み予定") == "1件"
+    at.button(key="confirm_import").click().run()
+    assert [r["memo"] for r in stored(db_path)].count("ランチ") == 2
+
+
+def test_import_too_large_file(seed, db_path):
+    from kakeibo import csv_io
+
+    text = "日付,金額,カテゴリ,メモ\n" + "#" * csv_io.MAX_BYTES
+    at = upload(open_import(run_app()), text, encoding="utf-8")
+    assert any("5MB" in e.value for e in at.error)
+    assert not [b for b in at.button if b.key == "confirm_import"]
+
+
+def test_import_missing_column(seed, db_path):
+    at = upload(open_import(run_app()), "日付,金額,メモ\n2026-11-01,100,x\n")
+    assert any("カテゴリ" in e.value for e in at.error)
+    assert not [b for b in at.button if b.key == "confirm_import"]
+
+
+def test_import_db_failure_rolls_back(seed, db_path):
+    conn = db.connect(db_path)
+    conn.execute(
+        "CREATE TRIGGER fail_import BEFORE INSERT ON expenses WHEN NEW.memo = '取り込み2' "
+        "BEGIN SELECT RAISE(ABORT, 'テスト用の失敗'); END"
+    )
+    conn.commit()
+    conn.close()
+
+    at = upload(open_import(run_app()), VALID_CSV)
+    at.button(key="confirm_import").click().run()
+    assert not at.exception
+    assert any("取り込めませんでした" in e.value for e in at.error)
+    assert len(stored(db_path)) == 4  # 1件目も入っていない

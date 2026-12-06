@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import date
 from os import PathLike
 
@@ -161,6 +161,30 @@ def _build_where(
         params.append(f"%{_escape_like(keyword)}%")
     where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
     return where, params
+
+
+def add_expenses(
+    conn: sqlite3.Connection,
+    items: Iterable[tuple[DateLike, int, int, str]],
+) -> int:
+    """支出をまとめて追加し、追加した件数を返す。
+
+    items: (日付, 金額, カテゴリ id, メモ) の並び。
+    先にすべての値を検証し(不正なら ValueError、何も追加しない)、
+    追加は1回のトランザクションで行う。途中で例外が起きたらすべてロールバックする。
+    """
+    known_categories: set[int] = set()
+    params = []
+    for expense_date, amount, category_id, memo in items:
+        if category_id not in known_categories:
+            known_categories.add(_validate_category(conn, category_id))
+        params.append((_to_iso_date(expense_date), _validate_amount(amount), category_id, memo))
+    with conn:
+        conn.executemany(
+            "INSERT INTO expenses (date, amount, category_id, memo) VALUES (?, ?, ?, ?)",
+            params,
+        )
+    return len(params)
 
 
 def list_expenses(

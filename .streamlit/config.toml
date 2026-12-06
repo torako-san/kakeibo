@@ -8,3 +8,7 @@ borderColor = "#E3E6EE"
 font = "'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Noto Sans JP', 'Yu Gothic UI', Meiryo, sans-serif"
 baseRadius = "0.6rem"
 metricValueFontWeight = 700
+
+[server]
+# CSV 取り込みの上限(5MB)に合わせる。超えるファイルはアップロード自体を受け付けない
+maxUploadSize = 5

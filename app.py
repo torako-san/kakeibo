@@ -14,7 +14,7 @@ import streamlit as st
 
 # src レイアウトのパッケージを `streamlit run app.py` から import できるようにする
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
-from kakeibo import analytics, budget, db, forms, money, period  # noqa: E402
+from kakeibo import analytics, budget, csv_io, db, forms, money, period  # noqa: E402
 
 DB_PATH = os.environ.get("KAKEIBO_DB_PATH", db.DEFAULT_DB_PATH)
 
@@ -244,6 +244,86 @@ def budget_dialog(
         st.rerun()
 
 
+@st.dialog("CSVの取り込み", width="large", on_dismiss="rerun")
+def import_dialog(categories: dict[int, str]) -> None:
+    st.caption(
+        "1行目に列名「日付,金額,カテゴリ,メモ」が必要です(メモは省略可)。"
+        "日付は YYYY-MM-DD / YYYY/MM/DD、文字コードは UTF-8 / Shift_JIS、5MB・10,000行まで。"
+        "カテゴリは既存の名前と完全に一致するものだけ取り込めます。"
+    )
+    uploaded = st.file_uploader("CSVファイル", type=["csv"], key="import_file")
+    if uploaded is None:
+        return
+
+    try:
+        result = csv_io.parse_csv(
+            uploaded.getvalue(), {name: cid for cid, name in categories.items()}
+        )
+    except csv_io.CsvError as e:
+        st.error(f"読み込めませんでした: {e}")
+        return
+    dates = [r.expense_date for r in result.rows]
+    with open_db() as conn:
+        existing = db.list_expenses(conn, start=min(dates), end=max(dates)) if dates else []
+    plan = csv_io.build_plan(result, existing)
+
+    summary = st.container()  # 件数は重複の選択を反映してから表示する
+    st.caption(f"文字コード: {plan.encoding}")
+    include_duplicates = st.checkbox(
+        f"既存と重複している{len(plan.duplicates)}件も取り込む",
+        key="import_include_dups", disabled=not plan.duplicates,
+        help="日付・金額・カテゴリ・メモがすべて同じ支出が既にある行です",
+    )
+    to_import = plan.rows_to_import(include_duplicates)
+    with summary:
+        col_new, col_dup, col_err = st.columns(3)
+        col_new.metric("取り込み予定", f"{len(to_import)}件", border=True)
+        col_dup.metric("重複", f"{len(plan.duplicates)}件", border=True)
+        col_err.metric("エラー", f"{len(plan.errors)}件", border=True)
+
+    if plan.errors:
+        st.error("エラーの行があるため取り込めません。CSV を直してから、もう一度選んでください。")
+        st.dataframe(
+            pd.DataFrame({"行": [e.line for e in plan.errors],
+                          "内容": [e.message for e in plan.errors]}),
+            hide_index=True, width="stretch", height=min(38 + 35 * len(plan.errors), 280),
+        )
+    if plan.rows:
+        duplicate_lines = {r.line for r in plan.duplicates}
+        st.markdown("**プレビュー(先頭5件)**")
+        st.dataframe(
+            pd.DataFrame({
+                "行番号": [r.line for r in plan.rows[:5]],
+                "日付": [r.expense_date for r in plan.rows[:5]],
+                "カテゴリ": [r.category_name for r in plan.rows[:5]],
+                "メモ": [r.memo for r in plan.rows[:5]],
+                "金額": [r.amount for r in plan.rows[:5]],
+                "状態": ["重複" if r.line in duplicate_lines else "新規" for r in plan.rows[:5]],
+            }),
+            hide_index=True, width="stretch",
+            column_config={"金額": st.column_config.NumberColumn(format="yen")},
+        )
+    elif not plan.errors:
+        st.info("取り込める行がありません。")
+
+    if st.button(
+        f"{len(to_import)}件を取り込む", key="confirm_import", type="primary", width="stretch",
+        disabled=not plan.can_import or not to_import,
+    ):
+        try:
+            # 1回のトランザクションで追加する(途中で失敗したら何も追加しない)
+            with open_db() as conn:
+                added = db.add_expenses(
+                    conn, [(r.expense_date, r.amount, r.category_id, r.memo) for r in to_import]
+                )
+        except (ValueError, sqlite3.Error):
+            st.error("取り込めませんでした。データベースへの書き込みに失敗したため、何も取り込んでいません。")
+            return
+        skipped = len(plan.rows) - added
+        notify(f"{added}件を取り込みました" + (f"(重複 {skipped}件は取り込んでいません)" if skipped else ""))
+        st.rerun()
+
+
 @st.dialog("明細を削除")
 def delete_dialog(expenses: list[dict], selected_ids: list[int]) -> None:
     by_id = {e["id"]: e for e in expenses}
@@ -291,6 +371,7 @@ with open_db() as conn:
     previous = db.summarize(conn, prev_start, prev_end)
     by_category = db.sum_by_category(conn, month_start, month_end)
     category_budgets = db.list_category_budgets(conn)
+    all_count = db.summarize(conn)["count"]
     total_budget = db.get_total_budget(conn)
 
 colors = {
@@ -470,3 +551,28 @@ with col_table, st.container(key="card-table"):
         if st.button(delete_label, key="open_delete", icon=":material/delete:",
                      width="content", disabled=not expenses):
             delete_dialog(expenses, selected_ids)
+
+with col_table, st.container(key="card-csv"):
+    st.markdown("<p class='card-title'>CSV</p>", unsafe_allow_html=True)
+    col_export, col_import = st.columns(2, gap="medium")
+    with col_export:
+        scope_labels = {"filtered": f"表示中の明細({len(expenses)}件)", "all": f"全件({all_count}件)"}
+        scope = st.radio(
+            "書き出す範囲", options=list(scope_labels), format_func=scope_labels.get,
+            key="export_scope", horizontal=True,
+        )
+        if scope == "all":
+            with open_db() as conn:
+                export_rows = db.list_expenses(conn)
+        else:
+            export_rows = expenses
+        st.download_button(
+            "CSVをダウンロード",
+            data=csv_io.export_csv(reversed(export_rows)),  # 日付の古い順
+            file_name=f"kakeibo_{scope}_{date.today():%Y%m%d}.csv",
+            mime="text/csv", key="export_csv", icon=":material/download:", on_click="ignore",
+        )
+    with col_import:
+        st.caption("CSV から支出をまとめて登録します。取り込む前に内容を確認できます。")
+        if st.button("CSVを取り込む…", key="open_import", icon=":material/upload:"):
+            import_dialog(categories)
