@@ -68,6 +68,9 @@ STYLE = """
 .level-warning .budget-left { color: #B45309; font-weight: 600; }
 .level-over .budget-fill { background: #E5484D; }
 .level-over .budget-left { color: #C9242B; font-weight: 600; }
+/* 予算ダイアログ: 保存はボタンで行うので、入力欄内の「Press Enter to submit form」を出さない。
+   2列の狭い入力欄では、この案内がプレースホルダや入力値に重なるため */
+.st-key-budget-dialog [data-testid="InputInstructions"] { display: none; }
 </style>
 """
 
@@ -195,25 +198,27 @@ def budget_dialog(
     categories: dict[int, str], category_budgets: list[dict], total_budget: int | None
 ) -> None:
     current = {b["category_id"]: b["amount"] for b in category_budgets}
-    st.caption(
-        "予算は毎月同じ金額を使います。空欄にすると予算なし(設定の削除)になります。"
-        "全角・¥・カンマも入力できます。"
-    )
-    with st.form("budget_form", border=False):
-        total_text = st.text_input(
-            "全体の月額予算(円)", value="" if total_budget is None else str(total_budget),
-            placeholder="未設定", key="budget_total",
+    # key は CSS(STYLE)で予算ダイアログだけを対象にするために付ける
+    with st.container(key="budget-dialog"):
+        st.caption(
+            "予算は毎月同じ金額を使います。空欄にすると予算なし(設定の削除)になります。"
+            "全角・¥・カンマも入力できます。"
         )
-        st.markdown("**カテゴリ別の月額予算(円)**")
-        cols = st.columns(2)
-        category_texts = {
-            cid: cols[i % 2].text_input(
-                name, value=str(current[cid]) if cid in current else "",
-                placeholder="未設定", key=f"budget_cat_{cid}",
+        with st.form("budget_form", border=False):
+            total_text = st.text_input(
+                "全体の月額予算(円)", value="" if total_budget is None else str(total_budget),
+                placeholder="未設定", key="budget_total",
             )
-            for i, (cid, name) in enumerate(categories.items())
-        }
-        submitted = st.form_submit_button("保存", type="primary", width="stretch")
+            st.markdown("**カテゴリ別の月額予算(円)**")
+            cols = st.columns(2)
+            category_texts = {
+                cid: cols[i % 2].text_input(
+                    name, value=str(current[cid]) if cid in current else "",
+                    placeholder="未設定", key=f"budget_cat_{cid}",
+                )
+                for i, (cid, name) in enumerate(categories.items())
+            }
+            submitted = st.form_submit_button("保存", type="primary", width="stretch")
 
     if submitted:
         values, errors = forms.parse_budget_inputs({"total": total_text, **category_texts})
