@@ -1,0 +1,63 @@
+/* kakeibo の画面のスタイル。app.py の起動時に kakeibo.ui.assets.style_tag() で読み込む。
+
+   【Streamlit の内部に依存する箇所について】
+   次のセレクタは Streamlit が生成する部品名・クラス名に依存している。Streamlit の
+   バージョンアップで名前が変わると効かなくなるので、更新時は画面を確認すること。
+   - [data-testid="..."]  : Streamlit の部品の data-testid 属性(内部の名前)
+   - .block-container     : Streamlit のページ本体の内部クラス
+   - .st-key-<key>        : key を付けたコンテナに Streamlit が付けるクラス
+                            (app.py の st.container(key=...) の key と対応する)
+*/
+
+/* ページ本体の余白・最大幅(.block-container は Streamlit の内部クラス) */
+.block-container { padding-top: 2.5rem; padding-bottom: 3rem; max-width: 1400px; }
+
+/* カード(メトリクスと key が card- で始まるコンテナ)
+   [data-testid="stMetric"] は Streamlit の内部名、st-key-card-* は key から生成されるクラス */
+[data-testid="stMetric"],
+[class*="st-key-card-"] {
+    background: #FFFFFF;
+    border-radius: 14px;
+    box-shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 4px 14px rgba(16, 24, 40, .05);
+}
+[data-testid="stMetric"] { padding: 1rem 1.25rem; }
+[class*="st-key-card-"] { padding: 1.25rem 1.5rem; }
+
+/* 月ナビ・予算カードの見出しの行で、Markdown の下余白を消す
+   ([data-testid="stMarkdownContainer"] は Streamlit の内部名、st-key-* は key から生成) */
+[class*="st-key-month-nav"] [data-testid="stMarkdownContainer"],
+.st-key-budget-header [data-testid="stMarkdownContainer"] { margin-bottom: 0; }
+.st-key-budget-header .card-title { margin: 0; }
+
+/* 月ナビの「2026年12月」(templates/month_label.html) */
+.month-label {
+    font-size: 1.35rem; font-weight: 700; min-width: 8.5rem; text-align: center;
+}
+
+/* 明細の下のボタンのラベルを折り返さない(st-key-table-footer は key から生成。
+   button p は Streamlit のボタン内部の構造に依存) */
+.st-key-table-footer button p { white-space: nowrap; }
+
+/* カードの見出し(templates/card_title.html) */
+.card-title { font-size: 1.05rem; font-weight: 700; margin: 0 0 .25rem; }
+
+/* 予算の進捗(templates/budget_row.html) */
+.budget-row { margin: .15rem 0 .6rem; }
+.budget-head, .budget-foot { display: flex; justify-content: space-between; gap: .75rem; }
+.budget-head { font-size: .92rem; }
+.budget-name { font-weight: 600; }
+.budget-amounts { font-variant-numeric: tabular-nums; color: #4B5563; }
+.budget-bar {
+    height: 8px; background: #E9ECF3; border-radius: 999px; overflow: hidden; margin: .35rem 0 .2rem;
+}
+.budget-fill { height: 100%; border-radius: 999px; background: #4F46E5; }
+.budget-foot { font-size: .8rem; color: #6B7280; font-variant-numeric: tabular-nums; }
+.level-warning .budget-fill { background: #F59E0B; }
+.level-warning .budget-left { color: #B45309; font-weight: 600; }
+.level-over .budget-fill { background: #E5484D; }
+.level-over .budget-left { color: #C9242B; font-weight: 600; }
+
+/* 予算ダイアログ: 保存はボタンで行うので、入力欄内の「Press Enter to submit form」を出さない。
+   2列の狭い入力欄では、この案内がプレースホルダや入力値に重なるため
+   ([data-testid="InputInstructions"] は Streamlit の内部名、st-key-budget-dialog は key から生成) */
+.st-key-budget-dialog [data-testid="InputInstructions"] { display: none; }

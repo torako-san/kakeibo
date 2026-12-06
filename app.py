@@ -1,5 +1,4 @@
 """kakeibo の画面。ロジックは kakeibo パッケージに置き、ここでは呼び出して表示するだけ。"""
-import html
 import os
 import sqlite3
 import sys
@@ -14,10 +13,11 @@ import streamlit as st
 # src レイアウトのパッケージを `streamlit run app.py` から import できるようにする
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 from kakeibo import analytics, budget, csv_io, db, forms, money, period, selection  # noqa: E402
+from kakeibo.ui import assets  # noqa: E402
 
 DB_PATH = os.environ.get("KAKEIBO_DB_PATH", db.DEFAULT_DB_PATH)
 
-# ---- 見た目の設定(色・CSS はここにまとめる) ----
+# ---- 見た目の設定(色はここにまとめる。CSS・HTML は src/kakeibo/ui/ にある) ----
 
 # カテゴリの色。カテゴリ id 順に割り当てる(グラフと表で共通)
 CATEGORY_PALETTE = [
@@ -36,48 +36,10 @@ CATEGORY_PALETTE = [
 # 月別推移の期間: キー → (表示名, 月数。None は全期間)
 TREND_RANGES = {"6": ("6か月", 6), "12": ("12か月", 12), "all": ("全期間", None)}
 
-STYLE = """
-<style>
-.block-container { padding-top: 2.5rem; padding-bottom: 3rem; max-width: 1400px; }
-[data-testid="stMetric"],
-[class*="st-key-card-"] {
-    background: #FFFFFF;
-    border-radius: 14px;
-    box-shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 4px 14px rgba(16, 24, 40, .05);
-}
-[data-testid="stMetric"] { padding: 1rem 1.25rem; }
-[class*="st-key-card-"] { padding: 1.25rem 1.5rem; }
-[class*="st-key-month-nav"] [data-testid="stMarkdownContainer"],
-.st-key-budget-header [data-testid="stMarkdownContainer"] { margin-bottom: 0; }
-.st-key-budget-header .card-title { margin: 0; }
-.month-label {
-    font-size: 1.35rem; font-weight: 700; min-width: 8.5rem; text-align: center;
-}
-.st-key-table-footer button p { white-space: nowrap; }
-.card-title { font-size: 1.05rem; font-weight: 700; margin: 0 0 .25rem; }
-/* 予算の進捗 */
-.budget-row { margin: .15rem 0 .6rem; }
-.budget-head, .budget-foot { display: flex; justify-content: space-between; gap: .75rem; }
-.budget-head { font-size: .92rem; }
-.budget-name { font-weight: 600; }
-.budget-amounts { font-variant-numeric: tabular-nums; color: #4B5563; }
-.budget-bar {
-    height: 8px; background: #E9ECF3; border-radius: 999px; overflow: hidden; margin: .35rem 0 .2rem;
-}
-.budget-fill { height: 100%; border-radius: 999px; background: #4F46E5; }
-.budget-foot { font-size: .8rem; color: #6B7280; font-variant-numeric: tabular-nums; }
-.level-warning .budget-fill { background: #F59E0B; }
-.level-warning .budget-left { color: #B45309; font-weight: 600; }
-.level-over .budget-fill { background: #E5484D; }
-.level-over .budget-left { color: #C9242B; font-weight: 600; }
-/* 予算ダイアログ: 保存はボタンで行うので、入力欄内の「Press Enter to submit form」を出さない。
-   2列の狭い入力欄では、この案内がプレースホルダや入力値に重なるため */
-.st-key-budget-dialog [data-testid="InputInstructions"] { display: none; }
-</style>
-"""
 
 st.set_page_config(page_title="kakeibo", page_icon="💴", layout="wide")
-st.markdown(STYLE, unsafe_allow_html=True)
+# CSS は src/kakeibo/ui/static/style.css、HTML の断片は src/kakeibo/ui/templates/ に置く
+st.markdown(assets.style_tag(), unsafe_allow_html=True)
 
 
 def open_db():
@@ -95,16 +57,11 @@ def budget_row_html(name: str, status: budget.BudgetStatus, data_name: str | Non
         f"{yen(status.over)} 超過" if status.level is budget.Level.OVER
         else f"残り {yen(status.remaining)}"
     )
-    return (
-        f'<div class="budget-row level-{status.level.value}" '
-        f'data-name="{html.escape(data_name or name)}">'
-        f'<div class="budget-head"><span class="budget-name">{html.escape(name)}</span>'
-        f'<span class="budget-amounts">{yen(status.spent)} / {yen(status.budget)}</span></div>'
-        f'<div class="budget-bar"><div class="budget-fill" style="width: {status.progress:.1%}">'
-        f"</div></div>"
-        f'<div class="budget-foot"><span>{status.percent}%</span>'
-        f'<span class="budget-left">{left}</span></div>'
-        f"</div>"
+    return assets.render(
+        "budget_row.html",
+        level=status.level.value, data_name=data_name or name, name=name,
+        spent=yen(status.spent), budget=yen(status.budget),
+        progress=f"{status.progress:.1%}", percent=status.percent, left=left,
     )
 
 
@@ -207,7 +164,7 @@ def budget_dialog(
     categories: dict[int, str], category_budgets: list[dict], total_budget: int | None
 ) -> None:
     current = {b["category_id"]: b["amount"] for b in category_budgets}
-    # key は CSS(STYLE)で予算ダイアログだけを対象にするために付ける
+    # key は CSS(ui/static/style.css)で予算ダイアログだけを対象にするために付ける
     with st.container(key="budget-dialog"):
         st.caption(
             "予算は毎月同じ金額を使います。空欄にすると予算なし(設定の削除)になります。"
@@ -407,7 +364,7 @@ if col_add.button("＋ 支出を登録", key="open_add", type="primary", width="
 
 with st.container(horizontal=True, vertical_alignment="center", key="month-nav"):
     st.button("◀", key="prev_month", on_click=go_month, args=(-1,), help="前月")
-    st.markdown(f"<div class='month-label'>{month.year}年{month.month}月</div>",
+    st.markdown(assets.render("month_label.html", label=f"{month.year}年{month.month}月"),
                 unsafe_allow_html=True)
     st.button("▶", key="next_month", on_click=go_month, args=(1,), help="次月")
     st.button("今月", key="this_month", on_click=go_month, args=(None,), type="tertiary",
@@ -525,7 +482,7 @@ with tab_trend:
 with col_chart, st.container(key="card-budget"):
     with st.container(horizontal=True, vertical_alignment="center",
                       horizontal_alignment="distribute", key="budget-header"):
-        st.markdown("<p class='card-title'>予算</p>", unsafe_allow_html=True)
+        st.markdown(assets.render("card_title.html", title="予算"), unsafe_allow_html=True)
         if st.button("予算を設定", key="open_budget", icon=":material/tune:", type="tertiary"):
             budget_dialog(categories, category_budgets, total_budget)
     statuses = budget.evaluate_categories(category_budgets, dict(by_category))
@@ -535,7 +492,7 @@ with col_chart, st.container(key="card-budget"):
         st.markdown(budget_row_html(name, status), unsafe_allow_html=True)
 
 with col_table, st.container(key="card-table"):
-    st.markdown("<p class='card-title'>明細</p>", unsafe_allow_html=True)
+    st.markdown(assets.render("card_title.html", title="明細"), unsafe_allow_html=True)
 
     # 検索バー
     if "period" not in st.session_state:
@@ -609,7 +566,7 @@ with col_table, st.container(key="card-table"):
             delete_dialog(expenses, selected_ids)
 
 with col_table, st.container(key="card-csv"):
-    st.markdown("<p class='card-title'>CSV</p>", unsafe_allow_html=True)
+    st.markdown(assets.render("card_title.html", title="CSV"), unsafe_allow_html=True)
     col_export, col_import = st.columns(2, gap="medium")
     with col_export:
         scope_labels = {"filtered": f"表示中の明細({len(expenses)}件)", "all": f"全件({all_count}件)"}
