@@ -18,6 +18,8 @@ def session(path: str | PathLike[str] | None = None) -> Iterator[sqlite3.Connect
     トランザクションは db.py の各関数が自分で確定する(ここではコミットしない)。
     """
     conn = db.connect(config.db_path() if path is None else path)
+    # ロック待ちの上限。PRAGMA はプレースホルダを使えないので、整数にした定数だけを埋め込む
+    conn.execute(f"PRAGMA busy_timeout = {int(config.BUSY_TIMEOUT_MS)}")
     try:
         yield conn
     finally:

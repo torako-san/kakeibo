@@ -12,6 +12,7 @@ from kakeibo.schemas import (
 from kakeibo.services import categories, expenses
 
 HEAD_ROWS = 5  # プレビューで返す先頭の行数
+MAX_FILE_BYTES = csv_io.MAX_BYTES  # 受け付ける CSV ファイルの大きさの上限(5MB)
 
 
 # ---- 書き出し ----

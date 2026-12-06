@@ -9,7 +9,7 @@
 - 第1引数の `conn` は、`db_session.session()` で開いた接続です。リクエストごとに開いて閉じます。
 - 入出力の型は `kakeibo.schemas` にあります(frozen の dataclass)。`to_dict()` で JSON にできる dict になります。
   - 金額は整数(円)です。表示用の整形(「¥1,234」)はしません。
-  - 日付は `date`(JSON では `"YYYY-MM-DD"`)、月は `YearMonth`(JSON では `"YYYY-MM"`)です。
+  - 日付は `date`(JSON では `"YYYY-MM-DD"`。文字列で渡す場合も `YYYY-MM-DD` の形だけを受け付ける)、月は `YearMonth`(JSON では `"YYYY-MM"`)です。
 - 金額の入力は、整数または文字列(「１２３４」「￥1,234」「1,234円」など)を受け付けます。`money.parse_amount` で正規化します。
 - 書き込み系の関数は、1回の呼び出しが1つのトランザクションです。途中で失敗したら何も変更しません。
 
@@ -30,6 +30,7 @@
 | `categories.list_categories(conn)` | なし | `list[CategoryOut]`(id 順) | なし |
 | `categories.get_category(conn, category_id)` | `int` | `CategoryOut` | `NotFoundError` |
 | `expenses.list_expenses(conn, flt=None)` | `ExpenseFilter \| None` | `list[ExpenseOut]`(新しい順) | `ValidationError`(`start` / `end`) |
+| `expenses.list_expenses_page(conn, flt=None, limit=None, offset=0)` | `ExpenseFilter \| None`、`limit`(1〜1000、None は全件)、`offset`(0以上) | `ExpensePage`(その範囲の支出と、絞り込み後の全件数・合計) | `ValidationError`(`start` / `end` / `limit` / `offset`) |
 | `expenses.get_expense(conn, expense_id)` | `int` | `ExpenseOut` | `NotFoundError` |
 | `expenses.summarize_expenses(conn, flt=None)` | `ExpenseFilter \| None` | `ExpenseTotals`(合計・件数) | `ValidationError`(`start` / `end`) |
 | `reports.month_summary(conn, month)` | `YearMonth` | `MonthSummary`(合計・件数・前月比) | なし |
@@ -46,6 +47,7 @@
 |---|---|---|---|
 | `expenses.create_expense(conn, data)` | `ExpenseIn` | `ExpenseOut`(保存した支出) | `ValidationError`(`date` / `amount` / `category_id` / `memo`)、`StorageError` |
 | `expenses.update_expense(conn, expense_id, data)` | `int`, `ExpenseIn` | `ExpenseOut`(保存した支出) | `ValidationError`(入力の検証が先)、`NotFoundError`、`StorageError` |
+| `expenses.delete_expense(conn, expense_id)` | `int` | なし | `NotFoundError`、`StorageError` |
 | `expenses.delete_expenses(conn, expense_ids)` | `Iterable[int]` | `int`(実際に削除した件数。存在しない ID は数えない) | `StorageError` |
 | `budgets.save_budgets(conn, data, month=None)` | `BudgetIn`、`YearMonth`(省略で今月) | `BudgetOverview`(保存後の状態) | `ValidationError`(`total` / `categories.<id>`)、`StorageError` |
 | `csv_files.import_csv(conn, data, include_duplicates)` | `bytes`, `bool` | `ImportResult`(追加件数・重複で飛ばした件数) | `ValidationError`(`file`:ファイル全体の問題、`rows`:エラー行あり)、`StorageError` |
@@ -58,3 +60,4 @@
 - **入力の検証**: `services/validation.py` にあります。
   - `amount` / `optional_amount` は金額の正規化です。
   - `ErrorCollector` は複数の項目のエラーを集めます。
+- **API との対応**: API のエンドポイントとの対応は docs/api.md にあります。

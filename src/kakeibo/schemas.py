@@ -125,6 +125,17 @@ class ExpenseOut(Schema):
 
 
 @dataclass(frozen=True)
+class ExpensePage(Schema):
+    """支出の一覧の1ページ分と、絞り込み後の全体の件数・合計。"""
+
+    items: tuple[ExpenseOut, ...]  # 新しい順
+    total_count: int               # 絞り込み後の全件数(ページ分けの前)
+    total_amount: int              # 絞り込み後の合計金額
+    limit: int | None              # 1ページの件数(None は全件)
+    offset: int
+
+
+@dataclass(frozen=True)
 class ExpenseTotals(Schema):
     """絞り込み条件に合う支出の合計と件数。"""
 

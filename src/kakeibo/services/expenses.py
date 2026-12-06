@@ -1,22 +1,29 @@
 """支出の読み取り・登録・編集・削除。"""
+import re
 import sqlite3
 from collections.abc import Iterable
 from datetime import date
 
 from kakeibo import db, db_ext
 from kakeibo.errors import NotFoundError, ValidationError, storage_errors, value_errors_as
-from kakeibo.schemas import ExpenseFilter, ExpenseIn, ExpenseOut, ExpenseTotals
+from kakeibo.schemas import ExpenseFilter, ExpenseIn, ExpenseOut, ExpensePage, ExpenseTotals
 from kakeibo.services import categories, validation
+
+MAX_PAGE_LIMIT = 1000  # list_expenses_page の limit の上限
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 def _as_date(value: date | str | None) -> date | None:
     """date はそのまま、"YYYY-MM-DD" の文字列は date にする(API から文字列で来る場合のため)。"""
     if value is None or isinstance(value, date):
         return value
-    try:
-        return date.fromisoformat(value)
-    except (TypeError, ValueError):
-        raise ValueError(f"日付は YYYY-MM-DD 形式で指定してください: {value!r}") from None
+    # date.fromisoformat は「20261201」なども受け付けるので、先に形を確かめる
+    if isinstance(value, str) and _ISO_DATE.fullmatch(value):
+        try:
+            return date.fromisoformat(value)
+        except ValueError:
+            pass
+    raise ValueError(f"日付は YYYY-MM-DD 形式で指定してください: {value!r}")
 
 
 def check_period(
@@ -42,6 +49,32 @@ def _db_filters(flt: ExpenseFilter | None) -> dict:
 def list_expenses(conn: sqlite3.Connection, flt: ExpenseFilter | None = None) -> list[ExpenseOut]:
     """支出一覧を新しい順(日付・登録順)に返す。"""
     return [ExpenseOut.from_row(r) for r in db.list_expenses(conn, **_db_filters(flt))]
+
+
+def list_expenses_page(
+    conn: sqlite3.Connection,
+    flt: ExpenseFilter | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+) -> ExpensePage:
+    """支出一覧(新しい順)の offset 件目から limit 件と、絞り込み後の全件数・合計を返す。
+
+    limit は 1〜MAX_PAGE_LIMIT(None は全件)、offset は 0 以上。不正なら ValidationError。
+    (件数は家計簿として多くても数万件のため、DB から全件を読んでから切り出す)
+    """
+    errors = validation.ErrorCollector()
+    if limit is not None and not 1 <= limit <= MAX_PAGE_LIMIT:
+        errors.add("limit", f"1〜{MAX_PAGE_LIMIT} で指定してください")
+    if offset < 0:
+        errors.add("offset", "0 以上で指定してください")
+    errors.raise_if_any()
+    items = list_expenses(conn, flt)
+    totals = summarize_expenses(conn, flt)
+    end = None if limit is None else offset + limit
+    return ExpensePage(
+        items=tuple(items[offset:end]), total_count=totals.count, total_amount=totals.total,
+        limit=limit, offset=offset,
+    )
 
 
 def summarize_expenses(conn: sqlite3.Connection, flt: ExpenseFilter | None = None) -> ExpenseTotals:
@@ -115,3 +148,9 @@ def delete_expenses(conn: sqlite3.Connection, expense_ids: Iterable[int]) -> int
     """
     with storage_errors():
         return db_ext.delete_expenses(conn, expense_ids)
+
+
+def delete_expense(conn: sqlite3.Connection, expense_id: int) -> None:
+    """支出を1件削除する。なければ NotFoundError。"""
+    if delete_expenses(conn, [expense_id]) == 0:
+        raise NotFoundError("expense", expense_id)

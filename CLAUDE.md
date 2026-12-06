@@ -13,12 +13,16 @@
 - DBファイルは `data/kakeibo.db`(Gitに入れない)
 
 ## 層の決まり
-- 呼び出しの向きは `app.py` / `src/kakeibo/ui/` → `src/kakeibo/services/` → `db.py`(と `db_ext.py`)の一方向。
+- 呼び出しの向きは `app.py` / `src/kakeibo/ui/` / `src/kakeibo/api/` → `src/kakeibo/services/` → `db.py`(と `db_ext.py`)の一方向。
   下の層から上の層を呼ばない
   - 画面(app.py・ui/)は、DB(db.py・sqlite3)を直接呼ばず、必ず services/ を通す
   - 純粋関数のモジュール(money・budget・analytics・period・csv_io・selection)は、どの層からも使ってよい
 - `services/` と、それより下の層(src/kakeibo/ のうち ui/ 以外)は Streamlit を import しない
   (tests/test_architecture.py で検証している)
+- `api/`(FastAPI)は services/ だけを呼び、db.py・db_ext.py・Streamlit を import しない。
+  pydantic は api/ の境界(api/models.py)だけで使い、services/ には schemas.py の dataclass で渡す
+  (tests/test_api_security.py で検証している)
+- API のエンドポイントを追加・変更したら、docs/api.md を更新する。書き込み系には X-Kakeibo-Client ヘッダーを必須にする
 - 入出力は `schemas.py` の型(frozen の dataclass)で受け渡す。dict で受け渡さない
 - エラーは `errors.py` の例外で表す(ValidationError・NotFoundError・StorageError)。
   db.py などの ValueError・sqlite3.Error は services/ で変換し、画面には errors.py の例外だけが届くようにする

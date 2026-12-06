@@ -93,3 +93,45 @@ pytest                 # テスト
 
 DB ファイルの場所は、環境変数 `KAKEIBO_DB` で変えられます(未指定なら `data/kakeibo.db`。
 以前の `KAKEIBO_DB_PATH` も使えます)。例: `KAKEIBO_DB=/tmp/test.db streamlit run app.py`
+
+## API(FastAPI)を動かす
+
+将来の画面(Vue)向けの JSON API です。詳しくは [docs/api.md](docs/api.md) を見てください。
+
+```sh
+source .venv/bin/activate
+uvicorn kakeibo.api.main:app --host 127.0.0.1 --port 8000 --app-dir src
+```
+
+- **`--app-dir src` が必要な理由**: パッケージが `src/` の下にあるためです(`PYTHONPATH=src uvicorn kakeibo.api.main:app ...` でも動きます)。
+- **`--host` は必ず `127.0.0.1` にしてください**。`0.0.0.0` にすると、同じ Wi-Fi の他の機器から見えてしまいます。
+  - なお API は Host ヘッダーも `localhost` / `127.0.0.1` に限定しているので、他の名前での接続は 400 になります。
+- 仕様書(Swagger UI)は <http://127.0.0.1:8000/docs> です。そこから各エンドポイントを試せます。
+  - 書き込み系は、入力欄 `x-kakeibo-client` に `web` を入れてから実行してください。
+- Streamlit 版と同時に動かせます。どちらも同じ `data/kakeibo.db` を使い、片方で登録した支出はもう片方にも表示されます。
+- 環境変数:
+  - `KAKEIBO_DB`: DB ファイルの場所です。
+  - `KAKEIBO_CORS_ORIGINS`: 許可する画面の Origin です。カンマ区切りで、既定は `http://localhost:5173,http://127.0.0.1:5173`。`*` は指定できません。
+
+curl で試す例(書き込み系には `X-Kakeibo-Client: web` ヘッダーが必要です。ないと 403 になります):
+
+```sh
+curl http://127.0.0.1:8000/api/expenses?limit=10
+curl -X POST http://127.0.0.1:8000/api/expenses \
+  -H 'Content-Type: application/json' -H 'X-Kakeibo-Client: web' \
+  -d '{"date": "2026-12-06", "amount": "1,200", "category_id": 1, "memo": "ランチ"}'
+```
+
+### OpenAPI の仕様を書き出す(Vue の型の自動生成に使う)
+
+サーバーを起動せずに書き出せます。
+
+```sh
+PYTHONPATH=src python -c "import json; from kakeibo.api.main import app; print(json.dumps(app.openapi(), ensure_ascii=False, indent=2))" > docs/openapi.json
+```
+
+起動中のサーバーから取ることもできます。
+
+```sh
+curl -s http://127.0.0.1:8000/openapi.json -o docs/openapi.json
+```
