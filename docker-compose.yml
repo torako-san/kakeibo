@@ -1,0 +1,15 @@
+services:
+  kakeibo:
+    build: .
+    image: kakeibo:latest
+    container_name: kakeibo
+    ports:
+      # Mac の 127.0.0.1 だけに公開する(LAN の他の機器からは接続できない)
+      - "127.0.0.1:8501:8501"
+    volumes:
+      # DB(data/kakeibo.db)は Mac 側の ./data に保存する。コンテナを作り直しても残る
+      - ./data:/app/data
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    # ヘルスチェックは Dockerfile の HEALTHCHECK を使う

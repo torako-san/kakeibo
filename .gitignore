@@ -5,3 +5,8 @@ data/*.db
 data/*.sqlite
 !data/.gitkeep
 .DS_Store
+
+# バックアップ・DB(家計データはGitに入れない)
+backup/
+*.db
+*.sqlite

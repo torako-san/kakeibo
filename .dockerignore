@@ -1,0 +1,25 @@
+# データ(DB)はイメージに入れない。実行時に ./data をマウントする
+data/
+*.db
+*.sqlite
+*.sqlite3
+
+# 開発環境・キャッシュ
+.venv/
+.git/
+.gitignore
+__pycache__/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+.claude/
+.vscode/
+.idea/
+
+# 実行に不要なもの
+tests/
+Dockerfile
+docker-compose.yml
+.dockerignore
+.env
