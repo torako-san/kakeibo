@@ -13,3 +13,35 @@ services:
     security_opt:
       - no-new-privileges:true
     # ヘルスチェックは Dockerfile の HEALTHCHECK を使う
+
+  kakeibo-web:
+    # Vue の画面 + API(FastAPI)を1つのポートで動かす。http://127.0.0.1:8080/(ポートは KAKEIBO_WEB_PORT で変更)
+    # Dockerfile の web ステージを使う。image・container_name は付けない
+    # (kakeibo:latest を上書きしない・別のプロジェクト名で並べて動かせるようにするため)
+    build:
+      context: .
+      target: web
+    ports:
+      # Mac の 127.0.0.1 だけに公開する(LAN の他の機器からは接続できない)
+      - "127.0.0.1:${KAKEIBO_WEB_PORT:-8080}:8000"
+    environment:
+      # 画面の Origin。書き込みの Origin 確認で許可する(CORS は広げない)
+      KAKEIBO_WEB_ORIGINS: "http://127.0.0.1:${KAKEIBO_WEB_PORT:-8080},http://localhost:${KAKEIBO_WEB_PORT:-8080}"
+    volumes:
+      # DB は Mac 側の ./data(Streamlit 版と同じ DB)。KAKEIBO_DATA_DIR で別の場所にできる(確認用)
+      - ${KAKEIBO_DATA_DIR:-./data}:/app/data
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # 書き込めるのは /app/data(マウント)と /tmp だけにする
+    read_only: true
+    tmpfs:
+      - /tmp
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3

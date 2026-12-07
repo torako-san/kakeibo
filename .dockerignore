@@ -3,6 +3,16 @@ data/
 *.db
 *.sqlite
 *.sqlite3
+# 下の階層にある DB(*.db は直下だけに一致するため)・SQLite の一時ファイル
+**/*.db
+**/*.db-journal
+**/*.db-wal
+**/*.db-shm
+**/*.sqlite
+**/*.sqlite3
+# バックアップ(本物のデータのコピーを含む)
+backup/
+**/backup/
 
 # 開発環境・キャッシュ
 .venv/
@@ -17,9 +27,17 @@ __pycache__/
 .vscode/
 .idea/
 
+# Vue の画面(依存とビルド結果。イメージには入れない)
+frontend/node_modules/
+**/node_modules/
+frontend/dist/
+
 # 実行に不要なもの
 tests/
 Dockerfile
 docker-compose.yml
 .dockerignore
 .env
+.env.*
+*.pem
+*.key
