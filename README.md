@@ -62,36 +62,92 @@ docker compose stop kakeibo-web   # 1つだけ止める(再開は docker compose
 
 ### バックアップ
 
-**方法1: 止めてからコピーする(いちばん確実)**
-
-`docker compose stop` は、両方のサービス(`kakeibo`・`kakeibo-web`)を止めます。
+`scripts/backup.sh` で、整合したバックアップを日付つきで保存します。
 
 ```sh
-docker compose stop
-mkdir -p backup
-cp data/kakeibo.db "backup/kakeibo-$(date +%Y%m%d-%H%M%S).db"
-docker compose start
+scripts/backup.sh                    # ラベル auto(定期実行用。prune_backups.sh の整理の対象)
+scripts/backup.sh before-upgrade     # 手動のラベル(整理では消さない)
 ```
 
-**方法2: 動かしたままバックアップする**
+- 保存先は `~/dev/backup/`(環境変数 `KAKEIBO_BACKUP_DIR` で変更)。ファイル名は `kakeibo-YYYYMMDD-HHMMSS-<ラベル>.db` です。
+- Docker の `kakeibo-web` が動いていれば、`docker compose exec` でコンテナの中から SQLite の backup API でコピーします(使用中でも壊れない)。
+  動いていなければ `./data/kakeibo.db` を、`sqlite3` の `.backup` で読み取り専用で開いてコピーします
+  (ローカルの Streamlit などが書き込み中でも、壊れたコピーになりません)。
+  `KAKEIBO_BACKUP_MODE=docker` / `file` で、方法を固定できます(既定 `auto`)。
+- 保存後に `PRAGMA integrity_check` の結果と、明細・全体予算・カテゴリ予算の件数を表示します。
+- 失敗したら、作りかけのファイルだけを消し、0 以外で終了します。既存のバックアップには触れません。
+- ラベルは英数字で始まり、英数字と `-` `_` `.` だけを使えます。
+- 必要なもの: `sqlite3` コマンド(macOS に標準で入っています)。
 
-SQLite のバックアップ機能を使うので、使用中でも壊れないコピーが取れます。
+### 復元
+
+1. **現在の DB を別名で退避する**(動いたままで整合したコピーが取れます)
+
+   ```sh
+   scripts/backup.sh before-restore
+   ```
+
+2. **コンテナを止める**(ローカルで `streamlit run` や API を動かしているときは、それも止めます)
+
+   ```sh
+   docker compose stop
+   ```
+
+3. **バックアップをコピーする**
+
+   ```sh
+   ls -t ~/dev/backup/                       # 戻したいファイルを選ぶ
+   ls data/                                  # kakeibo.db-journal・-wal・-shm があれば、別の場所へ移しておく
+   cp ~/dev/backup/kakeibo-YYYYMMDD-HHMMSS-auto.db data/kakeibo.db
+   ```
+
+4. **起動する**
+
+   ```sh
+   docker compose start
+   docker compose ps                         # healthy になるまで待つ
+   ```
+
+5. **件数を確認する**(バックアップを取ったときに表示された件数と同じか)
+
+   ```sh
+   sqlite3 -readonly data/kakeibo.db \
+     "SELECT COUNT(*) FROM expenses; SELECT COUNT(*) FROM total_budget; SELECT COUNT(*) FROM category_budgets;"
+   ```
+
+   画面(<http://127.0.0.1:8080/>)でも、明細と予算を確かめます。
+   おかしいときは、1. で退避した `kakeibo-…-before-restore.db` を、同じ手順で戻します。
+
+### 古いバックアップの整理
+
+`scripts/prune_backups.sh` は、ラベル `auto` のバックアップだけを対象に、直近 N 個(既定 14)を残して古いものを消します。
 
 ```sh
-docker compose exec kakeibo python -c "import sqlite3; s = sqlite3.connect('data/kakeibo.db'); d = sqlite3.connect('data/kakeibo-backup.db'); s.backup(d); d.close(); s.close()"
-mkdir -p backup
-mv data/kakeibo-backup.db "backup/kakeibo-$(date +%Y%m%d-%H%M%S).db"
+scripts/prune_backups.sh                  # 既定は dry-run(消す候補を表示するだけ)
+scripts/prune_backups.sh --keep 30        # 30 個残す場合の候補を表示
+scripts/prune_backups.sh --apply          # 実際に消す(直近 14 個を残す)
 ```
 
-Vue 版だけを動かしているときは、`exec kakeibo` を `exec kakeibo-web` に変えます(同じコマンドで取れます)。
+- 名前がちょうど `kakeibo-YYYYMMDD-HHMMSS-auto.db` の通常のファイルだけが対象です。
+  手動のラベル(`before-upgrade` など)・その他のファイル・シンボリックリンクは、消しません。
+- 新しさはファイル名の日時で決めます。`--keep` は 1 以上です。
 
-**戻すとき**は、止めてからファイルを置き換えます。
+### 定期実行(登録は各自で)
 
-```sh
-docker compose stop
-cp backup/kakeibo-YYYYMMDD-HHMMSS.db data/kakeibo.db
-docker compose start
-```
+スクリプトは登録しません。使う場合は、例えば次のようにします(パスは自分の環境に合わせます)。
+
+- **cron**(`crontab -e`): 毎日 3:00 にバックアップし、3:10 に整理する
+
+  ```
+  0 3 * * *  cd $HOME/dev/kakeibo && PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin scripts/backup.sh >> $HOME/dev/backup/backup.log 2>&1
+  10 3 * * * cd $HOME/dev/kakeibo && scripts/prune_backups.sh --apply >> $HOME/dev/backup/backup.log 2>&1
+  ```
+
+- **launchd**: `~/Library/LaunchAgents/` に plist を置き、`ProgramArguments` に `scripts/backup.sh` の絶対パス、
+  `StartCalendarInterval` に時刻、`EnvironmentVariables` の `PATH` に `docker` のある場所(`/usr/local/bin` など)を書きます。
+
+`PATH` に `docker` がない・Docker Desktop が止まっているときは、自動でファイルからのコピーになります(その旨を表示します)。
+Mac がスリープ中の時刻は、cron では実行されません(launchd は起きたときに実行します)。
 
 アプリの「CSV」カードから、全件を CSV でダウンロードしておくこともできます(Excel で開けます)。
 

@@ -118,3 +118,17 @@ Streamlit 版と並べて、同じ月で比べる
 - [ ] `curl -H 'Host: evil.example' http://127.0.0.1:8020/` が 400。ヘッダーなしの書き込み・他の Origin からの書き込みが 403
 - [ ] イメージに DB・node_modules・Node が入っていない。`docker compose exec kakeibo-web id` が uid=1000(app)
 - [ ] 止めて起動し直しても、マウントした DB のデータが残っている
+
+## バックアップ(scripts/backup.sh・prune_backups.sh)
+
+本物の DB と ~/dev/backup を使わずに確かめるときは、`mktemp -d` の一時フォルダで
+`KAKEIBO_DATA_DIR`(テスト用 DB のフォルダ)と `KAKEIBO_BACKUP_DIR` を指定する。
+Docker 版は、[docker.md](docker.md) の手順で `kakeibo-e2e` を起動し、`COMPOSE_PROJECT_NAME=kakeibo-e2e` を付けて実行する。
+
+- [ ] `kakeibo-web` が動いているとき「方法: Docker」、止まっているとき「ファイルからコピーします」と出る
+- [ ] `kakeibo-YYYYMMDD-HHMMSS-auto.db` ができ、`integrity_check: ok` と、明細・予算の件数が元の DB と同じ
+- [ ] ラベル `before-upgrade` を付けると、その名前になる。`../x` などは拒否され、何もできない
+- [ ] DB が無い・壊れているときは 0 以外で終わり、既存のバックアップは残っている
+- [ ] `prune_backups.sh`(引数なし)は候補を表示するだけで、何も消えない
+- [ ] `prune_backups.sh --apply --keep 2` で、auto が新しい 2 個だけ残り、手動のラベルはすべて残る
+- [ ] README の「復元」の手順で戻し、件数が一致する
