@@ -13,3 +13,5 @@ def _isolate_db_env(monkeypatch):
     monkeypatch.delenv(config.DB_ENV, raising=False)
     monkeypatch.delenv(config.LEGACY_DB_ENV, raising=False)
     monkeypatch.delenv(config.CORS_ENV, raising=False)
+    monkeypatch.delenv(config.WEB_DIST_ENV, raising=False)
+    monkeypatch.delenv(config.WEB_ORIGINS_ENV, raising=False)

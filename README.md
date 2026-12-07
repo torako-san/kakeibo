@@ -6,39 +6,65 @@ Streamlit + SQLite で動く、個人用の支出管理アプリです。
 
 前提: Docker Desktop(Docker Compose v2)が入っていること。
 
+`docker-compose.yml` には、2つのサービスがあります。どちらも同じ DB(`./data/kakeibo.db`)を使います。
+
+| サービス | 画面 | URL(既定) |
+|---|---|---|
+| `kakeibo-web` | Vue 版の画面 + API(FastAPI)。1つのポートで動く | <http://127.0.0.1:8080/>(API は `/api`、API の説明は `/docs`) |
+| `kakeibo` | Streamlit 版 | <http://localhost:8501> |
+
+詳しい仕組み(イメージの作り・セキュリティ・確認の手順)は [docs/docker.md](docs/docker.md) を見てください。
+
 ### 起動
 
 ```sh
-docker compose up --build -d
+docker compose up --build -d                # 両方を起動する
+docker compose up --build -d kakeibo-web    # Vue 版(+API)だけ
+docker compose up --build -d kakeibo        # Streamlit 版だけ
 ```
 
-ブラウザで <http://localhost:8501> を開きます。
+ブラウザで <http://127.0.0.1:8080/>(Vue 版)か <http://localhost:8501>(Streamlit 版)を開きます。
 
 - 初回、または Dockerfile・requirements.txt・アプリのコードを変えたときは `--build` を付けます。
 - `-d` を付けないと、ログを表示したまま前面で動きます(Ctrl+C で停止)。
 - 起動できたかは `docker compose ps` で確認できます。`STATUS` が `healthy` になれば準備完了です。
-- ログは `docker compose logs -f` で見られます。
+- ログは `docker compose logs -f` で見られます(`docker compose logs -f kakeibo-web` で1つだけ)。
+- `kakeibo-web` のイメージのビルドでは、Node.js で画面をビルドします(Node 本体と node_modules は最終イメージに入りません)。
+
+### ポートを変える(Vue 版)
+
+`kakeibo-web` のポートは、環境変数 `KAKEIBO_WEB_PORT` で変えられます(既定 8080)。127.0.0.1 にだけ公開します。
+
+```sh
+KAKEIBO_WEB_PORT=8090 docker compose up -d kakeibo-web   # http://127.0.0.1:8090/
+```
+
+毎回指定しないときは、このフォルダの `.env` に `KAKEIBO_WEB_PORT=8090` と書きます。
+書き込みの Origin 確認(`KAKEIBO_WEB_ORIGINS`)も、同じポートに自動で合わせます。
 
 ### 停止
 
 ```sh
 docker compose stop      # 一時停止(コンテナは残る)。再開は docker compose start
 docker compose down      # 停止してコンテナを削除する。データ(./data)は消えない
+docker compose stop kakeibo-web   # 1つだけ止める(再開は docker compose start kakeibo-web)
 ```
 
 `restart: unless-stopped` にしているので、自分で止めない限り、Docker Desktop の再起動後も自動で起動します。
 
 ### データの保存場所
 
-- データベースは、このフォルダの **`./data/kakeibo.db`**(Mac 側のファイル)です。
+- データベースは、このフォルダの **`./data/kakeibo.db`**(Mac 側のファイル)です。`kakeibo` と `kakeibo-web` で共有します。
   コンテナの `/app/data` にマウントしているので、`docker compose down` でコンテナを削除しても、
   イメージを作り直しても残ります。
-- イメージの中にはデータを入れていません(`.dockerignore` で `data/` を除外)。
+- イメージの中にはデータを入れていません(`.dockerignore` で `data/`・`*.db`・`backup/` を除外)。
 - `./data` を消すと、データも消えます。
 
 ### バックアップ
 
 **方法1: 止めてからコピーする(いちばん確実)**
+
+`docker compose stop` は、両方のサービス(`kakeibo`・`kakeibo-web`)を止めます。
 
 ```sh
 docker compose stop
@@ -57,6 +83,8 @@ mkdir -p backup
 mv data/kakeibo-backup.db "backup/kakeibo-$(date +%Y%m%d-%H%M%S).db"
 ```
 
+Vue 版だけを動かしているときは、`exec kakeibo` を `exec kakeibo-web` に変えます(同じコマンドで取れます)。
+
 **戻すとき**は、止めてからファイルを置き換えます。
 
 ```sh
@@ -69,8 +97,8 @@ docker compose start
 
 ### 公開範囲
 
-- ポートは `127.0.0.1:8501` にだけ公開しています。この Mac からしか開けず、LAN の他の機器からは接続できません。
-- コンテナの中の Streamlit は `0.0.0.0` で待ち受けますが、これはコンテナの外(Mac)から届くようにするためです。
+- ポートは `127.0.0.1:8501`(Streamlit 版)と `127.0.0.1:8080`(Vue 版。`KAKEIBO_WEB_PORT` で変更)にだけ公開しています。この Mac からしか開けず、LAN の他の機器からは接続できません。
+- コンテナの中の Streamlit・API は `0.0.0.0` で待ち受けますが、これはコンテナの外(Mac)から届くようにするためです。
   公開範囲は `docker-compose.yml` の `ports` で 127.0.0.1 に限定しています。
 - Streamlit の利用統計は送信しません。初回のメールアドレス入力も出ません(Dockerfile の環境変数で設定)。
 
@@ -78,6 +106,7 @@ docker compose start
 
 - Docker 版とローカル版(`streamlit run app.py`)は、同じ `data/kakeibo.db` を使います。
   同じポート(8501)を使うので、**同時には起動しないでください**。
+- Vue 版(`kakeibo-web`)は 8080 を使うので、ローカルの開発サーバー(API 8000・Vite 5173)とは重なりません。
 - Linux でホストの `./data` に書き込めない場合は、自分の UID/GID でビルドします:
   `docker compose build --build-arg APP_UID=$(id -u) --build-arg APP_GID=$(id -g)`
 

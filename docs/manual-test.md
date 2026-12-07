@@ -106,3 +106,15 @@ Streamlit 版と並べて、同じ月で比べる
 ### 表示の安全性・相互の反映
 - [ ] メモ「<b>テスト</b>」が、一覧・削除の確認・編集ダイアログで文字のまま表示される
 - [ ] Vue 版で登録・編集・削除したものが Streamlit 版に、Streamlit 版で登録したものが Vue 版に、同じに表示される
+
+## Docker 版(kakeibo-web:Vue 版 + API)
+
+本物の `./data` を使わずに確かめるときは、[docker.md](docker.md) の「本物のデータに触れずに確認する手順」で起動する
+(別のプロジェクト名・ポート 8020・一時 DB)。
+
+- [ ] `docker compose -p kakeibo-e2e ps` が `healthy` になり、ポートが `127.0.0.1:8020->8000/tcp`(0.0.0.0 でない)
+- [ ] `http://127.0.0.1:8020/` に Vue 版の画面が出る。`/abc` でも画面が出る。`/api/abc` は 404 の JSON
+- [ ] 登録・編集・削除・予算の設定・CSV の書き出しと取り込み・月別推移グラフが、Vue 版の項目どおりに動く
+- [ ] `curl -H 'Host: evil.example' http://127.0.0.1:8020/` が 400。ヘッダーなしの書き込み・他の Origin からの書き込みが 403
+- [ ] イメージに DB・node_modules・Node が入っていない。`docker compose exec kakeibo-web id` が uid=1000(app)
+- [ ] 止めて起動し直しても、マウントした DB のデータが残っている
