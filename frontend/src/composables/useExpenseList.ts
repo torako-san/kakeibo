@@ -64,5 +64,5 @@ export function useExpenseList(month: Ref<YearMonth>, pageSize = PAGE_SIZE) {
     page.value = Math.min(Math.max(0, p), pages.value - 1)
   }
 
-  return { filters, page, pageSize, rows, totalCount, totalAmount, pages, list, setPage, reload: list.reload }
+  return { filters, appliedFilters: applied, page, pageSize, rows, totalCount, totalAmount, pages, list, setPage, reload: list.reload }
 }

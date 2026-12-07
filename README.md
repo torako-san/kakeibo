@@ -138,46 +138,77 @@ curl -s http://127.0.0.1:8000/openapi.json -o docs/openapi.json
 
 ## Vue 版の画面(開発中)
 
-`frontend/` に Vue 3 + TypeScript の画面があります。月ナビ・サマリー・予算・グラフと、明細の一覧・検索・登録・編集・削除ができます
-(予算の設定と CSV は、まだ Streamlit 版で行います)。Streamlit 版と同時に使え、同じ DB を見ます。
+`frontend/` に Vue 3 + TypeScript の画面があります。Streamlit 版と同時に使え、同じ DB を(API を通して)見ます。
 
-初回だけ、Node.js(v20 以上)で依存を入れます(`package-lock.json` の版をそのまま入れる `npm ci` を使います)。
+できること:
+
+- 月の切り替え・サマリー・予算の進み具合・グラフ(カテゴリ別・月別推移)
+- 明細の一覧・検索(キーワード・カテゴリ・期間)・登録・編集・削除(まとめて削除も)
+- 予算の設定(「予算を設定」。空欄にして保存すると、その予算は削除されます)
+- CSV の書き出し(表示中の明細 / 全件。UTF-8 BOM 付き)と取り込み(内容を確認してから取り込む。5MB まで)
+
+### はじめに(初回だけ)
+
+Node.js(v20 以上)で依存を入れます。`package-lock.json` の版をそのまま入れる `npm ci` を使います。
 
 ```sh
 cd frontend
 npm ci
 ```
 
+### 起動(開発用)
+
 ターミナルを2つ開いて、それぞれで起動します。
 
 ```sh
-# ターミナル1: API(リポジトリの直下で)
+# ターミナル1: API(リポジトリの直下で。127.0.0.1:8000)
 source .venv/bin/activate
 uvicorn kakeibo.api.main:app --host 127.0.0.1 --port 8000 --app-dir src
 ```
 
 ```sh
-# ターミナル2: Vue の開発サーバー(127.0.0.1:5173 だけで待ち受けます)
+# ターミナル2: Vue の開発サーバー(frontend/ で。127.0.0.1:5173)
 cd frontend
 npm run dev
 ```
 
 ブラウザで <http://127.0.0.1:5173/> を開きます。
 
-- 画面からの `/api` へのリクエストは、Vite の開発サーバーが `http://127.0.0.1:8000` へ転送します(同一オリジンに見えるので、CORS は使いません)。
+- 画面からの `/api` へのリクエストは、Vite が API へ転送します(同一オリジンに見えるので、CORS は使いません)。
+- 転送先は環境変数 `KAKEIBO_API_URL` で変えられます(未指定なら `http://127.0.0.1:8000`)。
+  `127.0.0.1` か `localhost` の `http://ホスト:ポート` だけを受け付けます。
+  例: `KAKEIBO_API_URL=http://127.0.0.1:8010 npm run dev`
 - API を起動していないと、画面に「API サーバーに接続できません」と出ます。API を起動してから「再読み込み」を押してください。
-- `npm run dev` は `--host 127.0.0.1` 固定です。`--host` を変えて外部に公開しないでください。
+- `npm run dev` は `127.0.0.1` だけで待ち受けます。`--host` を変えて外部に公開しないでください。
 
-その他のコマンド(`frontend/` で実行):
+### ビルド
+
+```sh
+cd frontend
+npm run build     # 型検査(vue-tsc)のあと、dist/ に出力
+npm run preview   # ビルドした dist/ を 127.0.0.1:4173 で確認する(/api の転送は開発サーバーと同じ)
+```
+
+### API の型を作り直す
+
+API を変えたら、次の順で画面の型(`frontend/src/api/schema.d.ts`)を更新します。
+
+1. 上の「OpenAPI の仕様を書き出す」で `docs/openapi.json` を更新する
+2. `frontend/` で `npm run gen:api` を実行する
+3. `npm run typecheck` で、型の食い違いがないか確かめる
+
+### コマンドの一覧(`frontend/` で実行)
 
 | コマンド | 内容 |
 |---|---|
+| `npm run dev` | 開発サーバー(127.0.0.1:5173) |
 | `npm test` | テスト(vitest) |
 | `npm run typecheck` | 型検査(vue-tsc) |
 | `npm run build` | 型検査とビルド(`dist/` に出力) |
-| `npm run gen:api` | `docs/openapi.json` から API の型(`src/api/schema.d.ts`)を作り直す |
+| `npm run preview` | ビルドの確認(127.0.0.1:4173) |
+| `npm run gen:api` | `docs/openapi.json` から API の型を作り直す |
 
-API を変えたときは、上の「OpenAPI の仕様を書き出す」で `docs/openapi.json` を更新してから `npm run gen:api` を実行します。
+### 依存の管理
 
 - 依存の版は `package.json` で固定し、`package-lock.json` もコミットします。
 - `frontend/.npmrc` で `ignore-scripts=true`(インストール時にパッケージのスクリプトを実行しない)にしています。

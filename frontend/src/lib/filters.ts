@@ -8,14 +8,15 @@ export type ExpenseFilters = {
   end: string
 }
 
-export type ExpenseQuery = {
+/** 絞り込み条件だけのクエリ(CSV の書き出しでも使う)。 */
+export type ExpenseFilterQuery = {
   keyword?: string
   category_ids?: number[]
   start?: string
   end?: string
-  limit: number
-  offset: number
 }
+
+export type ExpenseQuery = ExpenseFilterQuery & { limit: number; offset: number }
 
 export const PAGE_SIZE = 20
 
@@ -39,7 +40,12 @@ function normalizedIds(ids: readonly number[]): number[] {
 }
 
 export function toExpenseQuery(filters: ExpenseFilters, page: number, pageSize: number): ExpenseQuery {
-  const query: ExpenseQuery = { limit: pageSize, offset: page * pageSize }
+  return { ...toFilterQuery(filters), limit: pageSize, offset: page * pageSize }
+}
+
+/** 絞り込み条件を API のクエリにする(キーワードは前後の空白を除き、空なら送らない)。 */
+export function toFilterQuery(filters: ExpenseFilters): ExpenseFilterQuery {
+  const query: ExpenseFilterQuery = {}
   const keyword = filters.keyword.trim()
   if (keyword) query.keyword = keyword
   const ids = normalizedIds(filters.categoryIds)

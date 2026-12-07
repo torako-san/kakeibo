@@ -47,7 +47,7 @@ const emit = defineEmits<{
 
     <StatusMessage v-if="status === 'loading' && rows.length === 0" kind="loading" />
     <StatusMessage v-else-if="status === 'error'" kind="error" :error="error" @retry="emit('retry')" />
-    <p v-else-if="rows.length === 0" class="status status-empty caption" data-test="expenses-empty">条件に合う支出はありません。</p>
+    <StatusMessage v-else-if="rows.length === 0" kind="empty" data-test="expenses-empty" message="条件に合う支出はありません。" />
     <ExpenseTable v-else :class="{ stale: status === 'loading' }" :rows="rows" :selected="selected" :header="header"
       :colors="colors" @toggle="(id, on) => emit('toggle', id, on)" @toggle-all="(on) => emit('toggleAll', on)" />
 

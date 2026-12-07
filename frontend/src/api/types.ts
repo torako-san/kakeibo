@@ -19,6 +19,10 @@ export type Expense = Schemas['Expense']
 export type ExpensePage = Schemas['ExpensePage']
 export type DeleteResult = Schemas['DeleteResult']
 export type ErrorResponse = Schemas['ErrorResponse']
+export type ImportPreview = Schemas['ImportPreview']
+export type ImportPreviewRow = Schemas['ImportPreviewRow']
+export type ImportErrorRow = Schemas['ImportErrorRow']
+export type ImportResult = Schemas['ImportResult']
 
 // 書き込み系の入力。金額は画面で正規化せず、入力された文字列のまま送る(正規化はサーバー側)
 export type ExpenseInput = Omit<Schemas['ExpenseIn'], 'amount'> & { amount: string }

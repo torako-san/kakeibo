@@ -192,3 +192,54 @@ input[type="checkbox"] { width: 1rem; height: 1rem; accent-color: var(--color-pr
 @media (max-width: 900px) {
   .filter-row { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* 小さいボタン(カードの見出しの右など) */
+.button.small { min-height: 2rem; font-size: .85rem; padding: 0 var(--space-3); }
+
+/* 予算ダイアログ */
+.field-group-title { font-size: .9rem; font-weight: 700; margin-top: var(--space-2); }
+.budget-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+.modal:has(.budget-grid) { width: min(var(--dialog-wide-width), calc(100vw - 2rem)); }
+.modal-body { max-height: calc(100dvh - 4rem); overflow-y: auto; }
+
+/* CSV */
+.csv-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-6); align-items: start; }
+.csv-export { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); min-width: 0; }
+.csv-import { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); }
+.radios { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
+.radio, .checkbox { display: inline-flex; align-items: flex-start; gap: var(--space-2); font-size: .9rem; cursor: pointer; }
+.radio input, .checkbox input { margin-top: .3rem; flex: none; }
+input[type="radio"] { width: 1rem; height: 1rem; accent-color: var(--color-primary); }
+input[type="file"] { font: inherit; font-size: .9rem; max-width: 100%; }
+.file-name { overflow-wrap: anywhere; }
+.modal.modal-wide { width: min(var(--dialog-wide-width), calc(100vw - 2rem)); }
+.mini-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); }
+.mini-metric { border: 1px solid var(--color-border); border-radius: var(--radius-base); padding: var(--space-2) var(--space-3); display: flex; flex-direction: column; }
+.mini-metric span { font-size: .8rem; color: var(--color-text-muted); }
+.mini-metric strong { font-size: 1.3rem; font-variant-numeric: tabular-nums; }
+.mini-metric.bad strong { color: var(--color-danger-text); }
+.table-wrap.short { max-height: 14rem; }
+.state-new { color: var(--color-success-text-strong); white-space: nowrap; }
+.state-dup { color: var(--color-warning-text); white-space: nowrap; }
+
+/* 画面幅が狭いとき */
+@media (max-width: 900px) {
+  .csv-grid { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+}
+@media (max-width: 600px) {
+  .page { padding: var(--space-5) var(--space-3) 3rem; }
+  .page-header { flex-wrap: wrap; }
+  .page-title { font-size: 1.75rem; }
+  .card { padding: var(--space-4); }
+  .metric-value { font-size: 1.75rem; }
+  .month-label { min-width: 0; font-size: 1.15rem; }
+  .budget-grid, .mini-metrics { grid-template-columns: minmax(0, 1fr); }
+  .table-footer { flex-direction: column; align-items: stretch; }
+  .actions { justify-content: flex-end; }
+  .expense-table .col-date { width: auto; }
+  /* 列を潰さず、表の枠の中で横にスクロールする(ページ全体ははみ出さない) */
+  .expense-table:not(.fluid) { min-width: 34rem; }
+  .expense-table th { white-space: nowrap; }
+  .expense-table .memo { min-width: 8rem; }
+  .modal-body { padding: var(--space-4); }
+}

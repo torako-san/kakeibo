@@ -52,3 +52,9 @@
   --shadow-dialog: 0 12px 40px rgba(16, 24, 40, .18);
   --dialog-width: 34rem;
 }
+
+:root {
+  /* 予算・CSV */
+  --dialog-wide-width: 46rem;
+  --color-success-text-strong: #166534;
+}

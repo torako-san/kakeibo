@@ -2,9 +2,9 @@
 import { ApiRequestError, MESSAGES, isAbortError, toApiError } from './errors'
 import type {
   BudgetInput, BudgetOverview, BudgetSettings, Category, CategoryTotal, DeleteResult, Expense, ExpenseInput,
-  ExpensePage, MonthSummary, Trend, TrendRange,
+  ExpensePage, ImportPreview, ImportResult, MonthSummary, Trend, TrendRange,
 } from './types'
-import type { ExpenseQuery } from '../lib/filters'
+import type { ExpenseFilterQuery, ExpenseQuery } from '../lib/filters'
 import { type YearMonth, toParam } from '../lib/month'
 
 const BASE = '/api'
@@ -13,7 +13,15 @@ const WRITE_HEADERS = { 'X-Kakeibo-Client': 'web' } as const
 
 type Method = 'GET' | 'POST' | 'PUT' | 'DELETE'
 type Query = Record<string, string | number | readonly number[] | undefined>
-type Options = { query?: Query; body?: unknown; signal?: AbortSignal }
+type Options = {
+  query?: Query
+  body?: unknown
+  /** multipart/form-data で送る(Content-Type と boundary はブラウザが付ける)。 */
+  form?: FormData
+  signal?: AbortSignal
+  /** 応答を JSON ではなく Blob(ファイル)として受け取る。 */
+  blob?: boolean
+}
 
 function buildUrl(path: string, query?: Query): string {
   const params = new URLSearchParams()
@@ -30,7 +38,9 @@ async function request<T>(method: Method, path: string, options: Options = {}): 
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (method !== 'GET') Object.assign(headers, WRITE_HEADERS)
   const init: RequestInit = { method, headers }
-  if (options.body !== undefined) {
+  if (options.form !== undefined) {
+    init.body = options.form
+  } else if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json'
     init.body = JSON.stringify(options.body)
   }
@@ -45,7 +55,14 @@ async function request<T>(method: Method, path: string, options: Options = {}): 
   }
   if (!res.ok) throw new ApiRequestError(await toApiError(res))
   if (res.status === 204) return undefined as T
+  if (options.blob) return (await res.blob()) as T
   return (await res.json()) as T
+}
+
+function fileForm(file: File): FormData {
+  const form = new FormData()
+  form.append('file', file)
+  return form
 }
 
 export const api = {
@@ -57,6 +74,7 @@ export const api = {
     request<CategoryTotal[]>('GET', '/reports/category-totals', { query: { month: toParam(month) }, signal }),
   trend: (range: TrendRange, signal?: AbortSignal) =>
     request<Trend>('GET', '/reports/trend', { query: { range }, signal }),
+  budgets: (signal?: AbortSignal) => request<BudgetSettings>('GET', '/budgets', { signal }),
   budgetOverview: (month: YearMonth, signal?: AbortSignal) =>
     request<BudgetOverview>('GET', '/budgets/overview', { query: { month: toParam(month) }, signal }),
 
@@ -70,5 +88,19 @@ export const api = {
   deleteExpense: (id: number) => request<void>('DELETE', `/expenses/${id}`),
   /** まとめて削除(サーバー側で1トランザクション。失敗したら1件も削除しない)。 */
   bulkDelete: (ids: readonly number[]) => request<DeleteResult>('POST', '/expenses/bulk-delete', { body: { ids } }),
-  updateBudgets: (input: BudgetInput) => request<BudgetSettings>('PUT', '/budgets', { body: input }),
+  /** 予算を保存し(1トランザクション。1項目でも不正なら何も保存しない)、month の予算の状態を返す。 */
+  updateBudgets: (input: BudgetInput, month?: YearMonth) =>
+    request<BudgetOverview>('PUT', '/budgets', { body: input, query: { month: month ? toParam(month) : undefined } }),
+
+  // ---- CSV ----
+  /** 絞り込み条件に合う支出(条件なしなら全件)の CSV(UTF-8 BOM 付き)。 */
+  exportCsv: (query: ExpenseFilterQuery, signal?: AbortSignal) =>
+    request<Blob>('GET', '/csv/export', { query, signal, blob: true }),
+  /** 取り込みの内容を確認する(DB は変更しない)。 */
+  previewCsv: (file: File) => request<ImportPreview>('POST', '/csv/preview', { form: fileForm(file) }),
+  importCsv: (file: File, includeDuplicates: boolean) => {
+    const form = fileForm(file)
+    form.append('include_duplicates', includeDuplicates ? 'true' : 'false')
+    return request<ImportResult>('POST', '/csv/import', { form })
+  },
 }
