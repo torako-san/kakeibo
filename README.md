@@ -135,3 +135,49 @@ PYTHONPATH=src python -c "import json; from kakeibo.api.main import app; print(j
 ```sh
 curl -s http://127.0.0.1:8000/openapi.json -o docs/openapi.json
 ```
+
+## Vue 版の画面(読み取り専用・開発中)
+
+`frontend/` に Vue 3 + TypeScript の画面があります。今は表示だけ(月ナビ・サマリー・予算・グラフ)で、
+登録・編集は Streamlit 版で行います。Streamlit 版と同時に使えます。
+
+初回だけ、Node.js(v20 以上)で依存を入れます(`package-lock.json` の版をそのまま入れる `npm ci` を使います)。
+
+```sh
+cd frontend
+npm ci
+```
+
+ターミナルを2つ開いて、それぞれで起動します。
+
+```sh
+# ターミナル1: API(リポジトリの直下で)
+source .venv/bin/activate
+uvicorn kakeibo.api.main:app --host 127.0.0.1 --port 8000 --app-dir src
+```
+
+```sh
+# ターミナル2: Vue の開発サーバー(127.0.0.1:5173 だけで待ち受けます)
+cd frontend
+npm run dev
+```
+
+ブラウザで <http://127.0.0.1:5173/> を開きます。
+
+- 画面からの `/api` へのリクエストは、Vite の開発サーバーが `http://127.0.0.1:8000` へ転送します(同一オリジンに見えるので、CORS は使いません)。
+- API を起動していないと、画面に「API サーバーに接続できません」と出ます。API を起動してから「再読み込み」を押してください。
+- `npm run dev` は `--host 127.0.0.1` 固定です。`--host` を変えて外部に公開しないでください。
+
+その他のコマンド(`frontend/` で実行):
+
+| コマンド | 内容 |
+|---|---|
+| `npm test` | テスト(vitest) |
+| `npm run typecheck` | 型検査(vue-tsc) |
+| `npm run build` | 型検査とビルド(`dist/` に出力) |
+| `npm run gen:api` | `docs/openapi.json` から API の型(`src/api/schema.d.ts`)を作り直す |
+
+API を変えたときは、上の「OpenAPI の仕様を書き出す」で `docs/openapi.json` を更新してから `npm run gen:api` を実行します。
+
+- 依存の版は `package.json` で固定し、`package-lock.json` もコミットします。
+- `frontend/.npmrc` で `ignore-scripts=true`(インストール時にパッケージのスクリプトを実行しない)にしています。
