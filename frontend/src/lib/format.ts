@@ -6,9 +6,21 @@ const numberFormat = new Intl.NumberFormat('ja-JP')
 
 export const NO_VALUE = '—'
 
-/** 円の金額(例: ￥1,234)。 */
+/** 円の金額(例: ¥1,234)。Intl の ja-JP は全角の「￥」になるので、Streamlit 版と同じ半角の「¥」にする。 */
 export function formatYen(amount: number): string {
-  return yenFormat.format(amount)
+  return yenFormat.formatToParts(amount)
+    .map((part) => (part.type === 'currency' ? '\u00A5' : part.value))
+    .join('')
+}
+
+/** 日付の表示(2026-12-05 → 2026/12/05)。 */
+export function formatDate(iso: string): string {
+  return iso.replaceAll('-', '/')
+}
+
+/** 月/日(2026-12-05 → 12/05)。 */
+export function formatMonthDay(iso: string): string {
+  return iso.slice(5).replace('-', '/')
 }
 
 /** 前月比の増減率(0.1 → +10.0%)。前月が 0(null)なら —。 */

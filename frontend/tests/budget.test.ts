@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { budgetLeftText, budgetTone, progressWidth, totalBudgetLabel } from '../src/lib/budget'
 import type { BudgetStatus } from '../src/api/types'
 
-const Y = '￥'
+const Y = '¥' // 半角の ¥(Streamlit 版と同じ)
 
 function status(over: Partial<BudgetStatus>): BudgetStatus {
   return { spent: 0, budget: 1000, level: 'ok', percent: 0, remaining: 1000, over: 0, progress: 0, ...over }

@@ -136,10 +136,10 @@ PYTHONPATH=src python -c "import json; from kakeibo.api.main import app; print(j
 curl -s http://127.0.0.1:8000/openapi.json -o docs/openapi.json
 ```
 
-## Vue 版の画面(読み取り専用・開発中)
+## Vue 版の画面(開発中)
 
-`frontend/` に Vue 3 + TypeScript の画面があります。今は表示だけ(月ナビ・サマリー・予算・グラフ)で、
-登録・編集は Streamlit 版で行います。Streamlit 版と同時に使えます。
+`frontend/` に Vue 3 + TypeScript の画面があります。月ナビ・サマリー・予算・グラフと、明細の一覧・検索・登録・編集・削除ができます
+(予算の設定と CSV は、まだ Streamlit 版で行います)。Streamlit 版と同時に使え、同じ DB を見ます。
 
 初回だけ、Node.js(v20 以上)で依存を入れます(`package-lock.json` の版をそのまま入れる `npm ci` を使います)。
 

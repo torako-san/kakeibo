@@ -38,3 +38,8 @@ export function currentYearMonth(now: Date = new Date()): YearMonth {
 export function isSameMonth(a: YearMonth, b: YearMonth): boolean {
   return a.year === b.year && a.month === b.month
 }
+
+/** 日付を YYYY-MM-DD にする(ローカル時刻)。 */
+export function toIsoDate(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}

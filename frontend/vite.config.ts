@@ -14,6 +14,19 @@ export default defineConfig({
     },
   },
   preview: { host: '127.0.0.1' },
+  build: {
+    rolldownOptions: {
+      output: {
+        // ECharts(グラフ)は、描画エンジンの zrender と本体を別チャンクにする(どちらも動的 import で読む)
+        codeSplitting: {
+          groups: [
+            { name: 'zrender', test: /node_modules[\\/]zrender[\\/]/ },
+            { name: 'echarts', test: /node_modules[\\/]echarts[\\/]/ },
+          ],
+        },
+      },
+    },
+  },
   test: {
     environment: 'jsdom',
     include: ['tests/**/*.test.ts'],

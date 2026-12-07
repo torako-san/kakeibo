@@ -16,6 +16,8 @@ export type BudgetOverview = Schemas['BudgetOverview']
 export type CategoryBudgetStatus = Schemas['CategoryBudgetStatus']
 export type BudgetSettings = Schemas['BudgetSettings']
 export type Expense = Schemas['Expense']
+export type ExpensePage = Schemas['ExpensePage']
+export type DeleteResult = Schemas['DeleteResult']
 export type ErrorResponse = Schemas['ErrorResponse']
 
 // 書き込み系の入力。金額は画面で正規化せず、入力された文字列のまま送る(正規化はサーバー側)

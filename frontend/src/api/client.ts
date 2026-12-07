@@ -1,9 +1,10 @@
 // 型付きの API クライアント。URL は同一オリジンの /api(開発中は Vite のプロキシで FastAPI へ転送)
 import { ApiRequestError, MESSAGES, isAbortError, toApiError } from './errors'
 import type {
-  BudgetInput, BudgetOverview, BudgetSettings, Category, CategoryTotal, Expense, ExpenseInput,
-  MonthSummary, Trend, TrendRange,
+  BudgetInput, BudgetOverview, BudgetSettings, Category, CategoryTotal, DeleteResult, Expense, ExpenseInput,
+  ExpensePage, MonthSummary, Trend, TrendRange,
 } from './types'
+import type { ExpenseQuery } from '../lib/filters'
 import { type YearMonth, toParam } from '../lib/month'
 
 const BASE = '/api'
@@ -11,13 +12,15 @@ const BASE = '/api'
 const WRITE_HEADERS = { 'X-Kakeibo-Client': 'web' } as const
 
 type Method = 'GET' | 'POST' | 'PUT' | 'DELETE'
-type Query = Record<string, string | number | undefined>
+type Query = Record<string, string | number | readonly number[] | undefined>
 type Options = { query?: Query; body?: unknown; signal?: AbortSignal }
 
 function buildUrl(path: string, query?: Query): string {
   const params = new URLSearchParams()
   for (const [k, v] of Object.entries(query ?? {})) {
-    if (v !== undefined) params.append(k, String(v))
+    if (v === undefined) continue
+    // 配列は category_ids=1&category_ids=3 の形にする
+    for (const item of Array.isArray(v) ? v : [v]) params.append(k, String(item))
   }
   const qs = params.toString()
   return `${BASE}${path}${qs ? `?${qs}` : ''}`
@@ -57,10 +60,15 @@ export const api = {
   budgetOverview: (month: YearMonth, signal?: AbortSignal) =>
     request<BudgetOverview>('GET', '/budgets/overview', { query: { month: toParam(month) }, signal }),
 
-  // ---- 書き込み(D1 の画面では使わない。X-Kakeibo-Client: web を付ける) ----
+  expenses: (query: ExpenseQuery, signal?: AbortSignal) =>
+    request<ExpensePage>('GET', '/expenses', { query, signal }),
+
+  // ---- 書き込み(X-Kakeibo-Client: web を付ける) ----
   createExpense: (input: ExpenseInput) => request<Expense>('POST', '/expenses', { body: input }),
   updateExpense: (id: number, input: ExpenseInput) =>
     request<Expense>('PUT', `/expenses/${id}`, { body: input }),
   deleteExpense: (id: number) => request<void>('DELETE', `/expenses/${id}`),
+  /** まとめて削除(サーバー側で1トランザクション。失敗したら1件も削除しない)。 */
+  bulkDelete: (ids: readonly number[]) => request<DeleteResult>('POST', '/expenses/bulk-delete', { body: { ids } }),
   updateBudgets: (input: BudgetInput) => request<BudgetSettings>('PUT', '/budgets', { body: input }),
 }

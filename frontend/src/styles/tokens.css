@@ -39,3 +39,16 @@
   --shadow-card: 0 1px 2px rgba(16, 24, 40, .04), 0 4px 14px rgba(16, 24, 40, .05);
   --font-family: 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Noto Sans JP', 'Yu Gothic UI', Meiryo, sans-serif;
 }
+
+:root {
+  /* ボタン・入力欄・表・ダイアログ */
+  --color-primary-hover: #4338CA;
+  --color-row-hover: #F8F9FC;
+  --color-row-selected: #EEF0FF;
+  --color-danger-soft: #FDECEC;
+  --color-success-soft: #E9F7EE;
+  --color-backdrop: rgba(16, 24, 40, .45);
+  --control-height: 2.4rem;
+  --shadow-dialog: 0 12px 40px rgba(16, 24, 40, .18);
+  --dialog-width: 34rem;
+}

@@ -4,7 +4,7 @@ import {
   trendOption, trendTooltipText,
 } from '../src/lib/charts'
 
-const Y = '￥'
+const Y = '¥' // 半角の ¥(Streamlit 版と同じ)
 const categories = [
   { id: 1, name: '食費' }, { id: 2, name: '日用品' }, { id: 3, name: '交通費' },
 ]
@@ -58,7 +58,7 @@ describe('toTrendData', () => {
 })
 
 describe('trendTooltipText', () => {
-  it('「2026年12月」と「¥1,234」(Intl の記号は ￥)', () => {
+  it('「2026年12月」と「¥1,234」', () => {
     expect(trendTooltipText('2026年12月', 1234)).toEqual(['2026年12月', `${Y}1,234`])
   })
 })

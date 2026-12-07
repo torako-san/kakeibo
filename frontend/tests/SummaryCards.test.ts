@@ -3,7 +3,7 @@ import { mount } from '@vue/test-utils'
 import SummaryCards from '../src/components/SummaryCards.vue'
 import type { MonthSummary } from '../src/api/types'
 
-const Y = '￥'
+const Y = '¥' // 半角の ¥(Streamlit 版と同じ)
 const base: MonthSummary = {
   month: '2026-12', total: 14400, count: 7, previous_total: 5000, difference: 9400, change_rate: 1.88,
 }

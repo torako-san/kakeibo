@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { formatChangeRate, formatCount, formatDifference, formatPercent, formatYen } from '../src/lib/format'
 
-// Intl.NumberFormat('ja-JP', JPY) の通貨記号は全角の「￥」(U+FFE5)
-const Y = '￥'
+const Y = '¥' // 半角の ¥(Streamlit 版と同じ)
 
 describe('formatYen', () => {
   it('整数の円を3桁区切りで表示する', () => {

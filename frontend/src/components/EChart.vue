@@ -1,21 +1,18 @@
 <script setup lang="ts">
-// ECharts の共通部品。必要な部品だけを読み込み(tree-shaking)、大きさの変化に追従する
+// ECharts の共通部品。ECharts 本体は動的 import で別チャンクにし、大きさの変化に追従する
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { type ECharts, init, use } from 'echarts/core'
-import { BarChart, PieChart } from 'echarts/charts'
-import { GridComponent, LegendComponent, MarkLineComponent, TitleComponent, TooltipComponent } from 'echarts/components'
-import { CanvasRenderer } from 'echarts/renderers'
+import type { ECharts } from '../lib/echarts'
 import type { ChartOption } from '../lib/charts'
-
-use([BarChart, PieChart, GridComponent, LegendComponent, MarkLineComponent, TitleComponent, TooltipComponent, CanvasRenderer])
 
 const props = defineProps<{ option: ChartOption; height: number; label: string }>()
 const el = ref<HTMLDivElement | null>(null)
 let chart: ECharts | null = null
 let observer: ResizeObserver | null = null
+let disposed = false
 
-onMounted(() => {
-  if (!el.value) return
+onMounted(async () => {
+  const { init } = await import('../lib/echarts')
+  if (disposed || !el.value) return
   chart = init(el.value, undefined, { renderer: 'canvas' })
   chart.setOption(props.option)
   observer = new ResizeObserver(() => chart?.resize())
@@ -23,6 +20,7 @@ onMounted(() => {
 })
 watch(() => props.option, (option) => chart?.setOption(option, { notMerge: true }))
 onBeforeUnmount(() => {
+  disposed = true
   observer?.disconnect()
   chart?.dispose()
   chart = null

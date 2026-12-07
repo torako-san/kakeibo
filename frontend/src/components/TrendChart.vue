@@ -29,9 +29,8 @@ const note = computed(() => {
 </script>
 
 <template>
-  <section class="card" aria-labelledby="trend-title">
+  <div>
     <div class="card-head">
-      <h3 id="trend-title" class="card-title">月別推移</h3>
       <div class="segmented" role="group" aria-label="期間">
         <button v-for="r in TREND_RANGES" :key="r.value" type="button" :aria-pressed="range === r.value"
           :class="{ active: range === r.value }" @click="emit('update:range', r.value)">{{ r.label }}</button>
@@ -44,5 +43,5 @@ const note = computed(() => {
       <EChart :option="option" :height="320" label="月別の支出の棒グラフ" :class="{ stale: status === 'loading' }" />
       <p class="caption">{{ note }}</p>
     </template>
-  </section>
+  </div>
 </template>
