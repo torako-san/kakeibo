@@ -201,6 +201,9 @@ input[type="checkbox"] { width: 1rem; height: 1rem; accent-color: var(--color-pr
 .budget-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
 .modal:has(.budget-grid) { width: min(var(--dialog-wide-width), calc(100vw - 2rem)); }
 .modal-body { max-height: calc(100dvh - 4rem); overflow-y: auto; }
+/* 縦並び(flex)の子が、高さの上限に合わせて縮まないようにする。縮むと、overflow: auto の表・リストが
+   つぶれて読めなくなる。足りない分は、本体(.modal-body)がスクロールして見せる */
+.modal-body > * { flex-shrink: 0; }
 
 /* CSV */
 .csv-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-6); align-items: start; }

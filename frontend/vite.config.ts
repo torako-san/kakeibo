@@ -32,5 +32,7 @@ export default defineConfig(({ mode }) => ({
   test: {
     environment: 'jsdom',
     include: ['tests/**/*.test.ts'],
+    // CSS は既定では空として扱われる。ルールの有無を確かめるテスト(modalLayout.test.ts)のために、app.css だけ実際の内容で読む
+    css: { include: [/styles[\\/]app\.css/] },
   },
 }))

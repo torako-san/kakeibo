@@ -16,9 +16,10 @@
   <tr>
     <td><img src="docs/images/trend-wide.png" alt="月別推移のグラフ"><br>月別推移(赤い破線は全体予算)</td>
     <td>
-      <img src="docs/images/expenses-narrow.png" alt="狭い画面の明細" width="32%">
-      <img src="docs/images/budget-dialog-narrow.png" alt="狭い画面の予算ダイアログ" width="32%">
-      <img src="docs/images/trend-narrow.png" alt="狭い画面の月別推移" width="32%"><br>
+      <img src="docs/images/expenses-narrow.png" alt="狭い画面の明細" width="24%">
+      <img src="docs/images/budget-dialog-narrow.png" alt="狭い画面の予算ダイアログ" width="24%">
+      <img src="docs/images/trend-narrow.png" alt="狭い画面の月別推移" width="24%">
+      <img src="docs/images/csv-preview-narrow.png" alt="狭い画面のCSV取り込みプレビュー" width="24%"><br>
       狭い画面(幅 390px)
     </td>
   </tr>
@@ -185,7 +186,6 @@ npm run typecheck            # 型検査(vue-tsc)
 - **PostgreSQL への対応**: 今は SQLite だけです(そのため API のワーカーも1つ)。複数人で使うなら、DB の変更が必要です。
 - **E2E テスト**: ブラウザを動かす自動テストがなく、ブラウザ側の挙動は手動で確認しています。
 - **Streamlit 版の整理**: Vue 版と Streamlit 版の2つの画面が、同じ DB を使って並んでいます。どちらに絞るかを決める必要があります。
-- **狭い画面の CSV 取り込み**: 幅の狭い画面(高さも限られるとき)で、取り込みダイアログのプレビュー表がつぶれて見えなくなります。
 
 ## バックアップと復元
 
