@@ -132,3 +132,14 @@ Docker 版は、[docker.md](docker.md) の手順で `kakeibo-e2e` を起動し�
 - [ ] `prune_backups.sh`(引数なし)は候補を表示するだけで、何も消えない
 - [ ] `prune_backups.sh --apply --keep 2` で、auto が新しい 2 個だけ残り、手動のラベルはすべて残る
 - [ ] README の「復元」の手順で戻し、件数が一致する
+
+## デモ用データ(scripts/seed_demo.py)
+
+`mktemp -d` の一時フォルダだけで行う。本物の `data/kakeibo.db` は指定しない。
+画面の確認は README の「デモ用データで試す」の手順(`-p kakeibo-demo`・`KAKEIBO_DATA_DIR` を必ず指定)で行う。
+
+- [ ] 新しいファイルに入れると「明細: 42件 / 全体予算: 1件 / カテゴリ予算: 4件」と出る
+- [ ] 同じファイルにもう一度実行すると「データが入っているため、書き込みません」で止まり、内容は変わらない
+- [ ] 画面で、今月の予算に「余裕」「注意」「超過」がそろい、月別推移に3か月分の棒が出る
+- [ ] メモが一般的な言葉だけ(実在の店名・個人名がない)
+- [ ] 終わったら `docker compose -p kakeibo-demo down` で消え、普段のコンテナ(`kakeibo`・`kakeibo-web`)は動いたまま

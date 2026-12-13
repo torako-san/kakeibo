@@ -1,64 +1,195 @@
 # kakeibo(支出管理アプリ)
 
-Streamlit + SQLite で動く、個人用の支出管理アプリです。
+毎日の支出を記録して、**月ごとの合計・予算の使い具合・カテゴリ別の内訳・月別の推移**を1画面で確かめる、個人用の家計簿アプリです。
 
-## Docker で動かす
+- 画面は **Vue 3 + TypeScript**、API は **FastAPI**、データは **SQLite**。`docker compose` の1コマンドで、手元の Mac だけで動きます(127.0.0.1 限定・認証なし)。
+- 最初は Streamlit の1ファイルで作り、サービス層の分離 → API → Vue の画面 → Docker と、段階的に作り替えました(各段階にタグを付けています)。
+- テストは pytest 756件・vitest 179件。バックアップ・復元のスクリプトもあります。
 
-前提: Docker Desktop(Docker Compose v2)が入っていること。
+![一覧の画面(デモ用のダミーデータ)](docs/images/overview-wide.png)
 
-`docker-compose.yml` には、2つのサービスがあります。どちらも同じ DB(`./data/kakeibo.db`)を使います。
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/budget-dialog-wide.png" alt="予算の設定ダイアログ"><br>予算の設定</td>
+    <td width="50%"><img src="docs/images/csv-preview-wide.png" alt="CSV取り込みのプレビュー"><br>CSV の取り込み(取り込む前に重複・エラーを確認)</td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/trend-wide.png" alt="月別推移のグラフ"><br>月別推移(赤い破線は全体予算)</td>
+    <td>
+      <img src="docs/images/expenses-narrow.png" alt="狭い画面の明細" width="32%">
+      <img src="docs/images/budget-dialog-narrow.png" alt="狭い画面の予算ダイアログ" width="32%">
+      <img src="docs/images/trend-narrow.png" alt="狭い画面の月別推移" width="32%"><br>
+      狭い画面(幅 390px)
+    </td>
+  </tr>
+</table>
 
-| サービス | 画面 | URL(既定) |
+スクリーンショットは、すべて `scripts/seed_demo.py` で作ったダミーデータです(実在の店名・個人のデータは含みません)。
+
+## 主な機能
+
+| 機能 | 内容 |
+|---|---|
+| 月のサマリー | 月を切り替えて、支出合計・件数・前月比(金額と%)を表示 |
+| 予算 | 全体とカテゴリ別の月額予算。使用率で「余裕」「注意(80%以上)」「超過」を色分けし、残り・超過額を表示 |
+| グラフ | カテゴリ別の内訳(ドーナツ)と、月別推移(6か月・12か月・全期間。全体予算の線つき) |
+| 明細 | 一覧・ページ送り、キーワード(メモ)・カテゴリ・期間での絞り込み、登録・編集・まとめて削除 |
+| CSV | 書き出し(表示中の明細 / 全件、UTF-8 BOM 付き)。取り込み(UTF-8 / Shift_JIS、5MB まで。プレビューで重複・エラー行を確認してから取り込む) |
+| 狭い画面 | 画面幅に合わせて1列に並べ替え |
+| バックアップ | 使用中でも整合したバックアップを取るスクリプトと、古い自動バックアップの整理スクリプト |
+
+## 技術スタック
+
+| 技術 | 役割 | 選んだ理由 |
 |---|---|---|
-| `kakeibo-web` | Vue 版の画面 + API(FastAPI)。1つのポートで動く | <http://127.0.0.1:8080/>(API は `/api`、API の説明は `/docs`) |
-| `kakeibo` | Streamlit 版 | <http://localhost:8501> |
+| Python 3.12 | バックエンド全般 | これまで触れる機会がなかった。スクリプト言語の代表格として一度学びたいと考え、実用品を作りながら身につける題材にした |
+| SQLite(標準の `sqlite3`) | データ保存 | データ量が小規模でシンプルなため。1ファイルで動き、バックアップもファイルのコピーで済む |
+| FastAPI + pydantic | API | フレームワークの一つとして、成果物を作る個人規模の開発に適していると技術面から判断した(型に基づく入力チェックと、API仕様(OpenAPI)の自動生成が使える点) |
+| Vue 3 + TypeScript + Vite | 画面 | よく使うサービスの募集要項で名前を見かけて気になっていたが、触れたことがなかった。調べた結果、小規模なアプリに適していると判断した。TypeScriptも触れたことがなく、AIの説明を確認しながら動作確認を進めるうえで、学習コストは低いと考えて採用した |
+| Apache ECharts | 月別推移・カテゴリ別のグラフ | グラフの種類と設定が豊富。必要なときだけ読み込む形(遅延読み込み)にして、初期表示を重くしない作りにした |
+| pandas | 集計(`src/kakeibo/analytics.py`) | 月別・カテゴリ別の集計を短く書ける |
+| Streamlit | 最初の画面(`app.py`。今も動く) | Python だけで画面を素早く作り、必要な機能を先に固めるため |
+| Docker / Docker Compose | 起動と配布 | 以前の業務で使った経験があるが、個人の学習では使う機会が少なかったため、学び直したかった。環境の差をなくし、`docker compose up` で起動できる |
+| pytest / vitest | テスト | Python 側と画面側で、それぞれ標準的なテストの道具 |
 
-詳しい仕組み(イメージの作り・セキュリティ・確認の手順)は [docs/docker.md](docs/docker.md) を見てください。
+## アーキテクチャ
 
-### 起動
+呼び出しは上から下への一方向だけです。下の層が上の層を呼ぶことはありません。
 
-```sh
-docker compose up --build -d                # 両方を起動する
-docker compose up --build -d kakeibo-web    # Vue 版(+API)だけ
-docker compose up --build -d kakeibo        # Streamlit 版だけ
+```mermaid
+flowchart TB
+  subgraph L1["① ブラウザ"]
+    vue["Vue 3 の画面<br/>frontend/"]
+  end
+  subgraph L2["② API 層"]
+    api["FastAPI<br/>src/kakeibo/api/"]
+  end
+  subgraph L3["③ サービス層"]
+    svc["検証・集計・トランザクション<br/>src/kakeibo/services/"]
+  end
+  subgraph L4["④ DB 層"]
+    dbpy["SQL(プレースホルダのみ)<br/>db.py・db_ext.py"]
+    sqlite[("SQLite<br/>data/kakeibo.db")]
+  end
+  st["Streamlit 版<br/>app.py・ui/"]
+
+  vue -- "HTTP /api(JSON)" --> api
+  api -- "schemas.py の dataclass" --> svc
+  st --> svc
+  svc --> dbpy --> sqlite
 ```
 
-ブラウザで <http://127.0.0.1:8080/>(Vue 版)か <http://localhost:8501>(Streamlit 版)を開きます。
+- **API 層**は services/ だけを呼び、db.py を import しません。pydantic は API の境界(`api/models.py`)だけで使い、サービス層には `schemas.py` の frozen な dataclass で渡します。
+- **サービス層**は入力の検証・集計・エラーの変換を行います。DB のエラーは `errors.py` の例外(ValidationError・NotFoundError・StorageError)に変換し、画面には生の DB エラーを出しません。書き込みは1回の呼び出しを1つのトランザクションで完結させます。
+- 金額・予算・期間などの計算は、層に依存しない純粋関数(`money.py`・`budget.py`・`period.py` など)にしています。
+- 層のルールの一部は、テストで確かめています(services/ 以下が Streamlit を import しない: `tests/test_architecture.py`、API が db.py を import しない: `tests/test_api_security.py`)。
+- 本番(Docker)では、FastAPI が Vue のビルド結果も配信するので、画面と API は同じポート・同じオリジンです。
 
-- 初回、または Dockerfile・requirements.txt・アプリのコードを変えたときは `--build` を付けます。
-- `-d` を付けないと、ログを表示したまま前面で動きます(Ctrl+C で停止)。
-- 起動できたかは `docker compose ps` で確認できます。`STATUS` が `healthy` になれば準備完了です。
-- ログは `docker compose logs -f` で見られます(`docker compose logs -f kakeibo-web` で1つだけ)。
-- `kakeibo-web` のイメージのビルドでは、Node.js で画面をビルドします(Node 本体と node_modules は最終イメージに入りません)。
+## 起動方法
 
-### ポートを変える(Vue 版)
-
-`kakeibo-web` のポートは、環境変数 `KAKEIBO_WEB_PORT` で変えられます(既定 8080)。127.0.0.1 にだけ公開します。
+前提: Docker Desktop(Docker Compose v2)。
 
 ```sh
-KAKEIBO_WEB_PORT=8090 docker compose up -d kakeibo-web   # http://127.0.0.1:8090/
+docker compose up -d --build kakeibo-web
 ```
 
-毎回指定しないときは、このフォルダの `.env` に `KAKEIBO_WEB_PORT=8090` と書きます。
-書き込みの Origin 確認(`KAKEIBO_WEB_ORIGINS`)も、同じポートに自動で合わせます。
+ブラウザで <http://localhost:8080> を開きます(`docker compose ps` で `healthy` になれば準備完了)。
+データは `./data/kakeibo.db` に保存されます。停止は `docker compose stop`、詳しくは下の「[Docker で動かす](#docker-で動かす)」を見てください。
 
-### 停止
+### デモ用データで試す
+
+本物のデータとは別の一時フォルダに、ダミーデータ(明細42件・直近3か月・全カテゴリ、全体予算とカテゴリ別予算)を入れて起動します。
+前提: 手順の `.venv/bin/python` は、下の「[ローカルで動かす](#ローカルで動かす開発用)」の手順(`python3.12 -m venv .venv` → `pip install -r requirements.txt`)で作る Python 3.12 の仮想環境です。先に作っておいてください。
 
 ```sh
-docker compose stop      # 一時停止(コンテナは残る)。再開は docker compose start
-docker compose down      # 停止してコンテナを削除する。データ(./data)は消えない
-docker compose stop kakeibo-web   # 1つだけ止める(再開は docker compose start kakeibo-web)
+DEMO=$(mktemp -d)
+.venv/bin/python scripts/seed_demo.py "$DEMO/kakeibo.db"
+KAKEIBO_DATA_DIR="$DEMO" KAKEIBO_WEB_PORT=8090 docker compose -p kakeibo-demo up -d --build kakeibo-web
+# → http://127.0.0.1:8090/
+
+docker compose -p kakeibo-demo down   # 終わったら(デモのコンテナだけを消す)
+rm -rf "$DEMO"
 ```
 
-`restart: unless-stopped` にしているので、自分で止めない限り、Docker Desktop の再起動後も自動で起動します。
+- **`KAKEIBO_DATA_DIR` を必ず指定してください**。省略すると、本物の `./data` を使います。
+- `-p kakeibo-demo` で、普段のコンテナとは別のプロジェクトとして動かします(ポートも 8090 にして重ならないようにしています)。
+- `seed_demo.py` は、まだないファイル・空のファイル・明細と予算が0件の DB にだけ書き込みます。データが入っている DB と、このリポジトリの `data/` の下には書き込まずにエラーで止まります。
+- ダミーの明細の日付は、実行した日を含む直近3か月です(`--today YYYY-MM-DD` で基準日を変えられます)。
 
-### データの保存場所
+## テスト
 
-- データベースは、このフォルダの **`./data/kakeibo.db`**(Mac 側のファイル)です。`kakeibo` と `kakeibo-web` で共有します。
-  コンテナの `/app/data` にマウントしているので、`docker compose down` でコンテナを削除しても、
-  イメージを作り直しても残ります。
-- イメージの中にはデータを入れていません(`.dockerignore` で `data/`・`*.db`・`backup/` を除外)。
-- `./data` を消すと、データも消えます。
+```sh
+source .venv/bin/activate
+pytest                       # Python(サービス層・API・DB・スクリプトなど)
+
+cd frontend
+npm ci                       # 初回だけ
+npm test                     # 画面(vitest)
+npm run typecheck            # 型検査(vue-tsc)
+```
+
+| | 件数(2026-12-13 に実行して確認) |
+|---|---|
+| pytest | 756 passed |
+| vitest | 179 passed(24 ファイル) |
+
+- DB のテストは、一時ファイルかインメモリの DB だけを使います。本物の `data/kakeibo.db` は開きません(`tests/conftest.py` で DB の環境変数を消しています)。
+- バックアップ・整理・デモ用データのスクリプトも、一時フォルダでテストしています(Docker の分岐は、偽の `docker` コマンドで確かめます)。
+- 実際のブラウザで動かす E2E テストはまだありません(手動の確認項目は [docs/manual-test.md](docs/manual-test.md))。
+
+## セキュリティの方針
+
+**前提: 自分の Mac の中だけで使うアプリです。認証はありません。** インターネットや LAN に公開しないでください。
+
+- **公開先は 127.0.0.1 だけ**: `docker-compose.yml` の `ports` で `127.0.0.1:…` に限定しています。同じ Wi-Fi の他の機器からは接続できません。
+- **Host ヘッダーの制限**: API は `localhost` / `127.0.0.1` 以外の Host を 400 にします(DNS リバインディング対策)。
+- **書き込みの保護**: POST・PUT・DELETE には `X-Kakeibo-Client: web` ヘッダーが必要で、Origin も確認します。CORS で許可するのは、既定では Vue の開発サーバーの Origin だけです(`*` は指定できません)。リクエストの本文は 5MB まで。
+- **SQL**: すべてプレースホルダで組み立てます(文字列の連結で SQL を作りません)。
+- **コンテナ**: 一般ユーザー(UID 1000)で動かし、`read_only`・`cap_drop: ALL`・`no-new-privileges` を付けています。DB はイメージに入れず、ボリュームでマウントします。
+- **データを Git に入れない**: `*.db`・`data/*.db`・`backup/` を `.gitignore` と `.dockerignore` で除外しています。
+
+詳しくは [docs/api.md](docs/api.md)・[docs/docker.md](docs/docker.md) を見てください。
+
+## 開発の進め方
+
+- **段階開発**: 一度に大きく作らず、段階ごとに動くものを作って確認し、タグを付けました。
+
+  | タグ | 内容 |
+  |---|---|
+  | `v0.1-streamlit` | Streamlit + SQLite の最初の版 |
+  | `v0.2-refactored` | 表示とロジックを分け、サービス層を導入 |
+  | `v0.3-vue-readonly` | Vue 3 + TypeScript + ECharts の読み取り画面 |
+  | `v0.4-vue-expenses` | 明細の一覧・検索・選択・登録・編集・削除 |
+  | `v0.5-vue-complete` | 予算ダイアログ・CSV 入出力・狭い画面への対応 |
+  | `v0.6-docker-web` | Vue の画面と API を1つのコンテナで配信 |
+  | `v1.0-rc1` | 上をまとめたリリース候補 |
+
+- **テストを先に書く**: 新しいロジックや不具合の修正では、先にテストを書いて失敗を確かめてから実装します。
+- **本物のデータを守る**: 動作確認は、一時フォルダのテスト用 DB と、普段とは別のポート・別の Compose プロジェクトで行います。ルールは [CLAUDE.md](CLAUDE.md) にまとめています。
+- **バックアップ**: 大きな変更の前に `scripts/backup.sh before-xxx` で手動のバックアップを取ります(下の「バックアップと復元」)。
+
+コードの多くは、AI(Claude Code)が書きました。自分が担った役割は次のとおりです。
+
+| 役割 | 具体例 |
+| --- | --- |
+| 要件・優先順位を決める | 機能の優先順(編集 > 予算 > CSV > グラフ > 見た目)、MoneyForwardのような絞り込み |
+| 技術を選ぶ | Vue + TypeScript、ECharts、自作CSS、Streamlit版と並行運用、ローカル限定、Docker |
+| 実際に使って不具合を見つける | 削除後にチェックが残る、全角入力の金額が保存されない、など |
+| AIの報告を確認する | テスト件数の計算、変更してはいけないファイルの差分、実ブラウザでの確認漏れ |
+| 実データを守る | バックアップ、事故の復旧、安全ルールの追加 |
+
+## 今後の課題
+
+- **認証**: 今は認証がなく、ローカル(127.0.0.1)だけで使う前提です。他の機器から使うなら、ログインが必要です。
+- **HTTPS**: 今は HTTP だけです。ローカル以外に出すなら、HTTPS(リバースプロキシなど)が必要です。
+- **PostgreSQL への対応**: 今は SQLite だけです(そのため API のワーカーも1つ)。複数人で使うなら、DB の変更が必要です。
+- **E2E テスト**: ブラウザを動かす自動テストがなく、ブラウザ側の挙動は手動で確認しています。
+- **Streamlit 版の整理**: Vue 版と Streamlit 版の2つの画面が、同じ DB を使って並んでいます。どちらに絞るかを決める必要があります。
+- **狭い画面の CSV 取り込み**: 幅の狭い画面(高さも限られるとき)で、取り込みダイアログのプレビュー表がつぶれて見えなくなります。
+
+## バックアップと復元
+
+本物のデータ(`./data/kakeibo.db`)のバックアップ・復元・整理の手順です。
 
 ### バックアップ
 
@@ -150,6 +281,64 @@ scripts/prune_backups.sh --apply          # 実際に消す(直近 14 個を残�
 Mac がスリープ中の時刻は、cron では実行されません(launchd は起きたときに実行します)。
 
 アプリの「CSV」カードから、全件を CSV でダウンロードしておくこともできます(Excel で開けます)。
+
+## Docker で動かす
+
+前提: Docker Desktop(Docker Compose v2)が入っていること。
+
+`docker-compose.yml` には、2つのサービスがあります。どちらも同じ DB(`./data/kakeibo.db`)を使います。
+
+| サービス | 画面 | URL(既定) |
+|---|---|---|
+| `kakeibo-web` | Vue 版の画面 + API(FastAPI)。1つのポートで動く | <http://127.0.0.1:8080/>(API は `/api`、API の説明は `/docs`) |
+| `kakeibo` | Streamlit 版 | <http://localhost:8501> |
+
+詳しい仕組み(イメージの作り・セキュリティ・確認の手順)は [docs/docker.md](docs/docker.md) を見てください。
+
+### 起動
+
+```sh
+docker compose up --build -d                # 両方を起動する
+docker compose up --build -d kakeibo-web    # Vue 版(+API)だけ
+docker compose up --build -d kakeibo        # Streamlit 版だけ
+```
+
+ブラウザで <http://127.0.0.1:8080/>(Vue 版)か <http://localhost:8501>(Streamlit 版)を開きます。
+
+- 初回、または Dockerfile・requirements.txt・アプリのコードを変えたときは `--build` を付けます。
+- `-d` を付けないと、ログを表示したまま前面で動きます(Ctrl+C で停止)。
+- 起動できたかは `docker compose ps` で確認できます。`STATUS` が `healthy` になれば準備完了です。
+- ログは `docker compose logs -f` で見られます(`docker compose logs -f kakeibo-web` で1つだけ)。
+- `kakeibo-web` のイメージのビルドでは、Node.js で画面をビルドします(Node 本体と node_modules は最終イメージに入りません)。
+
+### ポートを変える(Vue 版)
+
+`kakeibo-web` のポートは、環境変数 `KAKEIBO_WEB_PORT` で変えられます(既定 8080)。127.0.0.1 にだけ公開します。
+
+```sh
+KAKEIBO_WEB_PORT=8090 docker compose up -d kakeibo-web   # http://127.0.0.1:8090/
+```
+
+毎回指定しないときは、このフォルダの `.env` に `KAKEIBO_WEB_PORT=8090` と書きます。
+書き込みの Origin 確認(`KAKEIBO_WEB_ORIGINS`)も、同じポートに自動で合わせます。
+
+### 停止
+
+```sh
+docker compose stop      # 一時停止(コンテナは残る)。再開は docker compose start
+docker compose down      # 停止してコンテナを削除する。データ(./data)は消えない
+docker compose stop kakeibo-web   # 1つだけ止める(再開は docker compose start kakeibo-web)
+```
+
+`restart: unless-stopped` にしているので、自分で止めない限り、Docker Desktop の再起動後も自動で起動します。
+
+### データの保存場所
+
+- データベースは、このフォルダの **`./data/kakeibo.db`**(Mac 側のファイル)です。`kakeibo` と `kakeibo-web` で共有します。
+  コンテナの `/app/data` にマウントしているので、`docker compose down` でコンテナを削除しても、
+  イメージを作り直しても残ります。
+- イメージの中にはデータを入れていません(`.dockerignore` で `data/`・`*.db`・`backup/` を除外)。
+- `./data` を消すと、データも消えます。
 
 ### 公開範囲
 
